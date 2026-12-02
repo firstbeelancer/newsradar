@@ -14,6 +14,7 @@ import { runMigrations } from "./db/migrate.js";
 
 // Layer 1 — Auth & Workspace
 import authRoutes from "./modules/auth/routes.js";
+import mcpTokenRoutes from "./modules/mcp-tokens/routes.js";
 import workspaceRoutes from "./modules/workspaces/routes.js";
 import healthRoutes from "./modules/health/routes.js";
 import operationLogRoutes from "./modules/operation-logs/routes.js";
@@ -70,6 +71,7 @@ app.use(passport.initialize());
 
 // Layer 1
 app.use("/api/v1/auth", authRoutes);
+app.use("/api/v1/mcp-tokens", mcpTokenRoutes);
 app.use("/api/v1/workspaces", workspaceRoutes);
 app.use("/api/v1/health", healthRoutes);
 app.use("/api/v1/operation-logs", operationLogRoutes);

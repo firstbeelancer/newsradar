@@ -3,6 +3,7 @@ import {
   users,
   workspaces,
   refreshTokens,
+  mcpTokens,
   operationLogs,
   agents,
   sources,
@@ -26,6 +27,10 @@ export type NewWorkspace = InferInsertModel<typeof workspaces>;
 
 export type RefreshToken = InferSelectModel<typeof refreshTokens>;
 export type NewRefreshToken = InferInsertModel<typeof refreshTokens>;
+
+// MCP access tokens (Settings → MCP-доступ)
+export type McpToken = InferSelectModel<typeof mcpTokens>;
+export type NewMcpToken = InferInsertModel<typeof mcpTokens>;
 
 export type OperationLog = InferSelectModel<typeof operationLogs>;
 export type NewOperationLog = InferInsertModel<typeof operationLogs>;

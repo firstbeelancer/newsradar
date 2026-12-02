@@ -164,8 +164,7 @@ services:
     environment:
       NODE_ENV: production
       NEWSRADAR_API_URL: http://api:3001
-      NEWSRADAR_EMAIL: ${NEWSRADAR_EMAIL:?NEWSRADAR_EMAIL required}
-      NEWSRADAR_PASSWORD: ${NEWSRADAR_PASSWORD:?NEWSRADAR_PASSWORD required}
+      NEWSRADAR_MCP_TOKEN: ${NEWSRADAR_MCP_TOKEN:?NEWSRADAR_MCP_TOKEN required}
       MCP_TRANSPORT: http
       MCP_PORT: 3002
     ports:
@@ -178,7 +177,8 @@ services:
     # Coolify: MCP server (Streamable HTTP on :3002, /mcp).
     # No domain is attached by default — the port is internal until a
     # domain is added for the mcp service in Coolify.
-    # Requires NEWSRADAR_EMAIL / NEWSRADAR_PASSWORD in Coolify env vars.
+    # Requires NEWSRADAR_MCP_TOKEN in Coolify env vars (generate it in
+    # the web UI: Settings → MCP-доступ).
 
 volumes:
   newsradar_pgdata:

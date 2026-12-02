@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { authMiddleware } from "../../middleware/auth.js";
+import { authMiddleware, requireMcpScope } from "../../middleware/auth.js";
 import { AppError } from "../../middleware/error-handler.js";
 import { paginationQuerySchema } from "../../lib/pagination.js";
 import {
@@ -251,7 +251,7 @@ router.get("/:id/deepsearch", authMiddleware, async (req, res, next) => {
 });
 
 // Add to favorites
-router.post("/:id/favorite", authMiddleware, async (req, res, next) => {
+router.post("/:id/favorite", authMiddleware, requireMcpScope("news:favorite"), async (req, res, next) => {
   try {
     const workspaceId = req.query.workspaceId as string;
     if (!workspaceId) throw new AppError(400, "workspaceId required", "VALIDATION_ERROR");

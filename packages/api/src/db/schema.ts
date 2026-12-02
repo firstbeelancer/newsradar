@@ -808,3 +808,41 @@ export const articleFullTranslations = pgTable(
     ),
   ]
 );
+
+// ─────────────────────────────────────────────────────────────
+// MCP access tokens — Settings → MCP-доступ
+// ─────────────────────────────────────────────────────────────
+//
+// A token is bound to one workspace. Only its sha256 hash is used for
+// lookup; the plain value is stored AES-256-GCM encrypted so the owner
+// can copy it again later (reveal endpoint). Deleting the row revokes
+// access immediately. Scopes gate write actions (favorite / collect).
+
+export const mcpTokens = pgTable(
+  "mcp_tokens",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .references(() => workspaces.id, { onDelete: "cascade" })
+      .notNull(),
+    userId: uuid("user_id")
+      .references(() => users.id, { onDelete: "cascade" })
+      .notNull(),
+    name: varchar("name", { length: 100 }).notNull(),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull(),
+    tokenEncrypted: text("token_encrypted").notNull(),
+    tokenPrefix: varchar("token_prefix", { length: 20 }).notNull(),
+    scopes: jsonb("scopes")
+      .default(["news:read", "news:favorite", "news:collect"])
+      .notNull(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("mcp_tokens_token_hash_idx").on(table.tokenHash),
+    index("mcp_tokens_workspace_id_idx").on(table.workspaceId),
+  ]
+);

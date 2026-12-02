@@ -23,6 +23,7 @@ import { AIProvidersSettings } from '@/features/settings/ai-providers-settings';
 import { PromptsSettings } from '@/features/settings/prompts-settings';
 import { TelegramAssetsSettings } from '@/features/settings/telegram-assets-settings';
 import { DeepSearchSettings } from '@/features/settings/deepsearch-settings';
+import { McpSettings } from '@/features/settings/mcp-settings';
 import { SubscriptionPage } from '@/features/subscriptions/subscription-page';
 import { IBoardPage } from '@/features/iboard/iboard-page';
 import { NotificationsPage } from '@/features/notifications/notifications-page';
@@ -251,6 +252,12 @@ const settingsDeepSearchRoute = createRoute({
   component: DeepSearchSettings,
 });
 
+const settingsMcpRoute = createRoute({
+  getParentRoute: () => settingsLayoutRoute,
+  path: 'mcp',
+  component: McpSettings,
+});
+
 // ─── Route Tree ──────────────────────────────────────────────────────────────
 
 const routeTree = rootRoute.addChildren([
@@ -280,6 +287,7 @@ const routeTree = rootRoute.addChildren([
       settingsPromptsRoute,
       settingsTelegramAssetsRoute,
       settingsDeepSearchRoute,
+      settingsMcpRoute,
     ]),
   ]),
   loginRoute,

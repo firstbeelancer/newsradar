@@ -130,18 +130,19 @@ MCP-сервер для NewsRadar: AI-агент проверяет новост
 
 Локально (stdio, по умолчанию):
 
-```
+```bash
 cd packages/mcp
-cp .env.example .env   # заполнить NEWSRADAR_EMAIL / NEWSRADAR_PASSWORD
+cp .env.example .env   # заполнить NEWSRADAR_MCP_TOKEN (Settings → MCP-доступ)
 npm install && npm run build && npm start
 ```
 
 В Coolify сервис `mcp` уже в `docker-compose.yml` (Streamable HTTP на
 `:3002`, `POST /mcp`, `GET /health`). Перед деплоем задайте в Coolify
-env vars `NEWSRADAR_EMAIL` и `NEWSRADAR_PASSWORD`, иначе деплой упадёт
-на проверке `NEWSRADAR_EMAIL required`, а предыдущий деплой продолжит
-работать. Порт 3002 внутренний, пока для сервиса `mcp` не добавлен
-домен в Coolify. Подробнее — `packages/mcp/README.md`.
+env var `NEWSRADAR_MCP_TOKEN` (токен — из Settings → MCP-доступ),
+иначе деплой упадёт на проверке `NEWSRADAR_MCP_TOKEN required`,
+а предыдущий деплой продолжит работать. Порт 3002 внутренний, пока
+для сервиса `mcp` не добавлен домен в Coolify.
+Подробнее — `packages/mcp/README.md`.
 
 ---
 

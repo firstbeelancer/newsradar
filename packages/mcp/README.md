@@ -23,19 +23,26 @@ goes to the channel.
 | `collect_agent` | Trigger a fresh collection for an agent — **spends a collection run**, use only on explicit request |
 | `get_dashboard` | Workspace totals, per-agent counts, last operations |
 
-## Auth
+## Auth — token only
 
-The server logs in to the NewsRadar API with `NEWSRADAR_EMAIL` /
-`NEWSRADAR_PASSWORD` (env vars only — never hardcoded). Login returns a
-JWT access token (7d TTL) and the workspace id; the refresh token arrives
-as an httpOnly cookie and is used on 401, with re-login as fallback.
-Tokens are never logged.
+The server authenticates to the NewsRadar API with a single MCP access
+token (`NEWSRADAR_MCP_TOKEN`, env var only — never hardcoded). Generate it
+in the web UI: **Settings → MCP-доступ → «Сгенерировать токен»**, copy the
+token and the endpoint, and paste them into the MCP client config.
+
+There is no email/password login for MCP — no login, no refresh, no
+re-login. If the token is missing, the server exits with a clear error
+(`NEWSRADAR_MCP_TOKEN is required — generate it in Settings → MCP-доступ`);
+if it is rejected (401), the client fails instead of retrying. The token
+is bound to one workspace, which the client discovers via
+`GET /api/v1/workspaces/me`. Tokens are never logged, can be copied again
+anytime from Settings, and stop working immediately when deleted there.
 
 ## Run locally (stdio, default)
 
 ```bash
 cd packages/mcp
-cp .env.example .env   # fill NEWSRADAR_EMAIL / NEWSRADAR_PASSWORD
+cp .env.example .env   # fill NEWSRADAR_MCP_TOKEN
 npm install
 npm run build
 npm start
@@ -51,8 +58,7 @@ Example MCP client config (Claude Code / any MCP client):
       "args": ["/absolute/path/to/newsradar/packages/mcp/dist/index.js"],
       "env": {
         "NEWSRADAR_API_URL": "https://newsradar.tigerapps.pro",
-        "NEWSRADAR_EMAIL": "you@example.com",
-        "NEWSRADAR_PASSWORD": "…"
+        "NEWSRADAR_MCP_TOKEN": "nr_mcp_…"
       }
     }
   }
@@ -75,11 +81,10 @@ Set these env vars in Coolify before / right after deploy:
 
 | Variable | Value |
 |---|---|
-| `NEWSRADAR_EMAIL` | NewsRadar account email |
-| `NEWSRADAR_PASSWORD` | NewsRadar account password |
+| `NEWSRADAR_MCP_TOKEN` | MCP token from Settings → MCP-доступ (`nr_mcp_…`) |
 
-Without them the compose deploy fails (`NEWSRADAR_EMAIL required`) and
-the previous deployment keeps running — set the vars and redeploy.
+Without it the compose deploy fails (`NEWSRADAR_MCP_TOKEN required`) and
+the previous deployment keeps running — set the var and redeploy.
 The MCP HTTP port (3002) is internal until a domain is added for the
 `mcp` service in Coolify.
 

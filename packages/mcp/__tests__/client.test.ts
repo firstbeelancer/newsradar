@@ -1,9 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
-import { NewsRadarClient } from "../src/client.js";
+import { NewsRadarClient, NewsRadarError } from "../src/client.js";
 
 const BASE = "https://example.test";
-const EMAIL = "test@example.com";
-const PASSWORD = "test-password";
+const TOKEN = "nr_mcp_testtoken0123456789abcdef";
 
 type FetchFn = (url: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
@@ -19,11 +18,8 @@ function mockResponse(body: unknown, status = 200, setCookie?: string): Response
   } as unknown as Response;
 }
 
-function loginBody(token = "access-1"): Record<string, unknown> {
-  return {
-    success: true,
-    data: { accessToken: token, access_token: token, workspaceId: "ws-1", userId: "u-1" },
-  };
+function workspaceBody(id = "ws-1"): Record<string, unknown> {
+  return { success: true, data: { id, name: "Test workspace", plan: "free" } };
 }
 
 function agentsBody(): Record<string, unknown> {
@@ -63,34 +59,61 @@ function articlesBody(rows: Record<string, unknown>[]): Record<string, unknown> 
 }
 
 function makeClient(fetchImpl: FetchFn): NewsRadarClient {
-  return new NewsRadarClient({ baseUrl: BASE, email: EMAIL, password: PASSWORD, fetchImpl });
+  return new NewsRadarClient({ baseUrl: BASE, mcpToken: TOKEN, fetchImpl });
 }
 
-describe("NewsRadarClient login + agents", () => {
-  it("logs in and returns mapped agents", async () => {
-    const fetchMock = vi.fn<FetchFn>(async (url) => {
-      const { pathname } = new URL(String(url));
-      if (pathname === "/api/v1/auth/login") return mockResponse(loginBody(), 200, "refresh_token=refresh-1; Path=/; HttpOnly");
-      if (pathname === "/api/v1/agents") return mockResponse(agentsBody());
-      throw new Error(`unexpected ${pathname}`);
-    });
+/** Default mock: workspace discovery + agents, no login endpoints at all. */
+function baseFetchMock(extra?: (parsed: URL) => Response | null): FetchFn {
+  return vi.fn<FetchFn>(async (url) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname === "/api/v1/workspaces/me") return mockResponse(workspaceBody());
+    if (parsed.pathname === "/api/v1/agents") return mockResponse(agentsBody());
+    const handled = extra?.(parsed);
+    if (handled) return handled;
+    throw new Error(`unexpected ${parsed.pathname} — token mode must never call login/refresh`);
+  });
+}
+
+describe("NewsRadarClient token-only auth", () => {
+  it("throws a clear error without NEWSRADAR_MCP_TOKEN and never tries to log in", () => {
+    const prev = process.env.NEWSRADAR_MCP_TOKEN;
+    delete process.env.NEWSRADAR_MCP_TOKEN;
+    try {
+      expect(() => new NewsRadarClient({ baseUrl: BASE })).toThrow(
+        /NEWSRADAR_MCP_TOKEN is required — generate it in Settings → MCP-доступ/,
+      );
+    } finally {
+      if (prev !== undefined) process.env.NEWSRADAR_MCP_TOKEN = prev;
+    }
+  });
+
+  it("discovers the workspace via /workspaces/me and returns mapped agents", async () => {
+    const fetchMock = baseFetchMock();
     const client = makeClient(fetchMock);
     const agents = await client.listAgents();
     expect(agents).toHaveLength(2);
     expect(agents[0]).toMatchObject({ id: "a-mkt", name: "Маркетинг", subjectArea: "marketing", articleCount: 42, sourceCount: 5 });
+    // No login/refresh calls at all.
+    expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining("/api/v1/auth/"), expect.anything());
     expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringContaining("/api/v1/auth/login"),
-      expect.objectContaining({ method: "POST" }),
+      expect.stringContaining("/api/v1/workspaces/me"),
+      expect.objectContaining({ headers: expect.objectContaining({ authorization: `Bearer ${TOKEN}` }) }),
     );
   });
 
+  it("discovers the workspace only once (cached)", async () => {
+    const fetchMock = baseFetchMock();
+    const client = makeClient(fetchMock);
+    await client.listAgents();
+    await client.listAgents();
+    const meCalls = (fetchMock as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(([url]) =>
+      String(url).includes("/api/v1/workspaces/me"),
+    );
+    expect(meCalls).toHaveLength(1);
+  });
+
   it("resolves Russian agent names to subject areas", async () => {
-    const fetchMock = vi.fn<FetchFn>(async (url) => {
-      const { pathname } = new URL(String(url));
-      if (pathname === "/api/v1/auth/login") return mockResponse(loginBody());
-      if (pathname === "/api/v1/agents") return mockResponse(agentsBody());
-      throw new Error(`unexpected ${pathname}`);
-    });
+    const fetchMock = baseFetchMock();
     const client = makeClient(fetchMock);
     const { matched, unresolved } = await client.resolveAgents(["маркетинг", "ИИ"]);
     expect(unresolved).toEqual([]);
@@ -98,24 +121,32 @@ describe("NewsRadarClient login + agents", () => {
   });
 
   it("get_top_news throws listing available agents for unknown names", async () => {
-    const fetchMock = vi.fn<FetchFn>(async (url) => {
-      const { pathname } = new URL(String(url));
-      if (pathname === "/api/v1/auth/login") return mockResponse(loginBody());
-      if (pathname === "/api/v1/agents") return mockResponse(agentsBody());
-      throw new Error(`unexpected ${pathname}`);
-    });
+    const fetchMock = baseFetchMock();
     const client = makeClient(fetchMock);
     await expect(client.getTopNews({ agents: ["неизвестная тема"], limit: 5 })).rejects.toThrow(/Unknown agent.*неизвестная тема/);
     await expect(client.getTopNews({ agents: ["неизвестная тема"], limit: 5 })).rejects.toThrow(/Маркетинг/);
+  });
+
+  it("fails with a clear 401 error when the token is rejected — no refresh, no re-login", async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn<FetchFn>(async (url, init) => {
+      const parsed = new URL(String(url));
+      calls.push(`${init?.method ?? "GET"} ${parsed.pathname}`);
+      if (parsed.pathname === "/api/v1/workspaces/me") {
+        return mockResponse({ success: false, error: { message: "Invalid or expired token" } }, 401);
+      }
+      throw new Error(`unexpected ${parsed.pathname}`);
+    });
+    const client = makeClient(fetchMock);
+    await expect(client.listAgents()).rejects.toThrow(/Invalid or expired MCP token/);
+    expect(calls).not.toContain("POST /api/v1/auth/login");
+    expect(calls).not.toContain("POST /api/v1/auth/refresh");
   });
 });
 
 describe("get_top_news window fallback", () => {
   it("retries with a 72h window when 24h yields fewer than limit", async () => {
-    const fetchMock = vi.fn<FetchFn>(async (url) => {
-      const parsed = new URL(String(url));
-      if (parsed.pathname === "/api/v1/auth/login") return mockResponse(loginBody());
-      if (parsed.pathname === "/api/v1/agents") return mockResponse(agentsBody());
+    const fetchMock = baseFetchMock((parsed) => {
       if (parsed.pathname === "/api/v1/articles") {
         const agentId = parsed.searchParams.get("agentId");
         const dateFrom = new Date(parsed.searchParams.get("dateFrom") ?? "");
@@ -125,7 +156,7 @@ describe("get_top_news window fallback", () => {
         }
         return mockResponse(articlesBody(hours < 48 ? [article("a1", "0.800", "ИИ")] : [article("a1", "0.800", "ИИ"), article("a2", "0.950", "ИИ"), article("a3", "0.600", "ИИ")]));
       }
-      throw new Error(`unexpected ${parsed.pathname}`);
+      return null;
     });
     const client = makeClient(fetchMock);
     const result = await client.getTopNews({ agents: ["маркетинг", "ИИ"], limit: 5, hours: 24 });
@@ -137,10 +168,7 @@ describe("get_top_news window fallback", () => {
   });
 
   it("falls back to latest articles flagged stale when even 72h is empty", async () => {
-    const fetchMock = vi.fn<FetchFn>(async (url) => {
-      const parsed = new URL(String(url));
-      if (parsed.pathname === "/api/v1/auth/login") return mockResponse(loginBody());
-      if (parsed.pathname === "/api/v1/agents") return mockResponse(agentsBody());
+    const fetchMock = baseFetchMock((parsed) => {
       if (parsed.pathname === "/api/v1/articles") {
         if (parsed.searchParams.has("dateFrom")) return mockResponse(articlesBody([]));
         const agentId = parsed.searchParams.get("agentId");
@@ -148,7 +176,7 @@ describe("get_top_news window fallback", () => {
           articlesBody(agentId === "a-mkt" ? [article("m-old", "0.700", "Маркетинг")] : [article("a-old", "0.900", "ИИ")]),
         );
       }
-      throw new Error(`unexpected ${parsed.pathname}`);
+      return null;
     });
     const client = makeClient(fetchMock);
     const result = await client.getTopNews({ agents: ["маркетинг", "ИИ"], limit: 5, hours: 24 });
@@ -158,55 +186,25 @@ describe("get_top_news window fallback", () => {
   });
 });
 
-describe("401 handling", () => {
-  it("refreshes the token and retries on 401", async () => {
+describe("401 handling (token mode)", () => {
+  it("throws 401 on a rejected token instead of retrying", async () => {
     const calls: string[] = [];
     let articlesCalls = 0;
     const fetchMock = vi.fn<FetchFn>(async (url, init) => {
       const parsed = new URL(String(url));
       calls.push(`${init?.method ?? "GET"} ${parsed.pathname}`);
-      if (parsed.pathname === "/api/v1/auth/login") return mockResponse(loginBody("access-1"), 200, "refresh_token=refresh-1; Path=/; HttpOnly");
-      if (parsed.pathname === "/api/v1/auth/refresh") return mockResponse(loginBody("access-2"));
+      if (parsed.pathname === "/api/v1/workspaces/me") return mockResponse(workspaceBody());
       if (parsed.pathname === "/api/v1/articles") {
         articlesCalls += 1;
-        if (articlesCalls === 1) return mockResponse({ success: false, error: { message: "Unauthorized" } }, 401);
-        return mockResponse(articlesBody([article("x1", "0.500", "Маркетинг")]));
+        return mockResponse({ success: false, error: { message: "Unauthorized" } }, 401);
       }
       throw new Error(`unexpected ${parsed.pathname}`);
     });
     const client = makeClient(fetchMock);
-    const result = await client.listArticles({ limit: 5 });
-    expect(result.articles).toHaveLength(1);
-    expect(result.articles[0]?.id).toBe("x1");
-    expect(calls).toContain("POST /api/v1/auth/refresh");
-  });
-
-  it("re-logs in and retries when refresh fails", async () => {
-    const calls: string[] = [];
-    let articlesCalls = 0;
-    let loginCalls = 0;
-    const fetchMock = vi.fn<FetchFn>(async (url, init) => {
-      const parsed = new URL(String(url));
-      calls.push(`${init?.method ?? "GET"} ${parsed.pathname}`);
-      if (parsed.pathname === "/api/v1/auth/login") {
-        loginCalls += 1;
-        return mockResponse(loginBody(loginCalls === 1 ? "access-1" : "access-2"), 200, "refresh_token=refresh-1; Path=/; HttpOnly");
-      }
-      if (parsed.pathname === "/api/v1/auth/refresh") {
-        return mockResponse({ success: false, error: { message: "Invalid refresh token" } }, 401);
-      }
-      if (parsed.pathname === "/api/v1/articles") {
-        articlesCalls += 1;
-        if (articlesCalls === 1) return mockResponse({ success: false, error: { message: "Unauthorized" } }, 401);
-        return mockResponse(articlesBody([article("x2", "0.400", "ИИ")]));
-      }
-      throw new Error(`unexpected ${parsed.pathname}`);
-    });
-    const client = makeClient(fetchMock);
-    const result = await client.listArticles({ limit: 5 });
-    expect(result.articles).toHaveLength(1);
-    expect(result.articles[0]?.id).toBe("x2");
-    expect(loginCalls).toBe(2);
-    expect(calls).toContain("POST /api/v1/auth/refresh");
+    await expect(client.listArticles({ limit: 5 })).rejects.toThrow(NewsRadarError);
+    await expect(client.listArticles({ limit: 5 })).rejects.toMatchObject({ status: 401 });
+    expect(articlesCalls).toBe(2); // one attempt per call, no silent retry
+    expect(calls).not.toContain("POST /api/v1/auth/login");
+    expect(calls).not.toContain("POST /api/v1/auth/refresh");
   });
 });

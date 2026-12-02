@@ -1,5 +1,5 @@
 import { Link, Outlet, useLocation } from '@tanstack/react-router';
-import { Bot, Cpu, FileText, MessageSquare, SearchCheck, SmilePlus, User } from 'lucide-react';
+import { Bot, Cpu, FileText, KeyRound, MessageSquare, SearchCheck, SmilePlus, User } from 'lucide-react';
 import { cn } from '@shared/lib/utils';
 
 const settingsNav = [
@@ -10,6 +10,7 @@ const settingsNav = [
   { to: '/settings/prompts', label: 'Промпты', icon: MessageSquare },
   { to: '/settings/telegram-assets', label: 'Emoji и стикеры', icon: SmilePlus },
   { to: '/settings/deepsearch', label: 'DeepSearch', icon: SearchCheck },
+  { to: '/settings/mcp', label: 'MCP-доступ', icon: KeyRound },
 ];
 
 export function SettingsLayout() {

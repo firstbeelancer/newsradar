@@ -34,6 +34,12 @@ export async function workspaceAuth(
       return next(new AppError(400, "workspaceId is required", "MISSING_WORKSPACE"));
     }
 
+    // MCP tokens are bound to exactly one workspace — a token from another
+    // workspace must never reach the ownership check below.
+    if (req.mcpToken && workspaceId !== req.mcpToken.workspaceId) {
+      return next(new AppError(403, "MCP token belongs to a different workspace", "FORBIDDEN"));
+    }
+
     const workspace = await db.query.workspaces.findFirst({
       where: eq(workspaces.id, workspaceId),
     });

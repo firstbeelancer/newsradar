@@ -1,21 +1,24 @@
 /**
- * NewsRadar API client.
+ * NewsRadar API client — token-only auth.
  *
  * Talks to the NewsRadar HTTP API (see packages/api/src/index.ts for the
- * route table). Auth is login-based: POST /api/v1/auth/login returns
- * `data.accessToken` (JWT, 7d TTL — see packages/api/src/lib/jwt.ts) and
- * `data.workspaceId`; the refresh token arrives only as an httpOnly
- * `refresh_token` Set-Cookie. On 401 the client tries refresh first, then
- * re-login, then gives up. Tokens are never logged.
+ * route table). The ONLY auth method is an MCP access token
+ * (`nr_mcp_…`, generated in the web UI: Settings → MCP-доступ), passed as
+ * `Authorization: Bearer <token>`. There is no email/password login, no
+ * refresh flow, no re-login: if the token is missing or rejected, the
+ * client fails with a clear error instead of guessing.
  *
- * Credentials come only from env vars (NEWSRADAR_EMAIL /
- * NEWSRADAR_PASSWORD) or explicit constructor options — never hardcoded.
+ * The workspace id is discovered once via GET /api/v1/workspaces/me
+ * (authenticated with the same token), so no workspace env var is needed.
+ * Tokens are never logged.
+ *
+ * Credentials come only from the env var NEWSRADAR_MCP_TOKEN or an
+ * explicit constructor option — never hardcoded.
  */
 
 export interface NewsRadarClientOptions {
   baseUrl?: string;
-  email?: string;
-  password?: string;
+  mcpToken?: string;
   fetchImpl?: typeof fetch;
 }
 
@@ -108,73 +111,49 @@ const SUBJECT_AREA_ALIASES: Record<string, string> = {
 
 export class NewsRadarClient {
   private readonly baseUrl: string;
-  private readonly email: string | undefined;
-  private readonly password: string | undefined;
+  private readonly mcpToken: string;
   private readonly fetchImpl: typeof fetch;
-  private accessToken: string | null = null;
   private workspaceId: string | null = null;
-  private refreshCookie: string | null = null;
 
   constructor(options: NewsRadarClientOptions = {}) {
     const rawBase = options.baseUrl ?? process.env.NEWSRADAR_API_URL ?? "https://newsradar.tigerapps.pro";
     this.baseUrl = rawBase.replace(/\/+$/, "");
-    this.email = options.email ?? process.env.NEWSRADAR_EMAIL;
-    this.password = options.password ?? process.env.NEWSRADAR_PASSWORD;
+    const token = options.mcpToken ?? process.env.NEWSRADAR_MCP_TOKEN;
+    if (!token) {
+      throw new Error(
+        "NEWSRADAR_MCP_TOKEN is required — generate it in Settings → MCP-доступ",
+      );
+    }
+    this.mcpToken = token;
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
-  /** POST /api/v1/auth/login — stores accessToken + workspaceId, captures the refresh_token cookie. */
-  async login(): Promise<void> {
-    if (!this.email || !this.password) {
-      throw new Error("NEWSRADAR_EMAIL and NEWSRADAR_PASSWORD must be set (env vars or client options)");
-    }
-    const res = await this.fetchImpl(`${this.baseUrl}/api/v1/auth/login`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: this.email, password: this.password }),
-    });
-    if (!res.ok) {
-      throw new NewsRadarError(res.status, `NewsRadar login failed (HTTP ${res.status})`);
-    }
-    const json = (await res.json()) as JsonRecord;
-    const data = (json.data ?? {}) as JsonRecord;
-    const token = asString(data.accessToken) ?? asString(data.access_token);
-    const workspaceId = asString(data.workspaceId);
-    if (!token || !workspaceId) {
-      throw new Error("NewsRadar login response did not contain accessToken/workspaceId");
-    }
-    this.accessToken = token;
-    this.workspaceId = workspaceId;
-    this.captureRefreshCookie(res);
-  }
-
-  /** POST /api/v1/auth/refresh — uses the captured refresh_token cookie. */
-  async refresh(): Promise<void> {
-    if (!this.refreshCookie) {
-      throw new Error("No refresh token available");
-    }
-    const res = await this.fetchImpl(`${this.baseUrl}/api/v1/auth/refresh`, {
-      method: "POST",
-      headers: { cookie: this.refreshCookie },
-    });
-    if (!res.ok) {
-      this.refreshCookie = null;
-      throw new NewsRadarError(res.status, `NewsRadar token refresh failed (HTTP ${res.status})`);
-    }
-    const json = (await res.json()) as JsonRecord;
-    const data = (json.data ?? {}) as JsonRecord;
-    const token = asString(data.accessToken) ?? asString(data.access_token);
-    if (!token) {
-      throw new Error("NewsRadar refresh response did not contain accessToken");
-    }
-    this.accessToken = token;
-    this.captureRefreshCookie(res);
-  }
-
+  /**
+   * Discover the token's workspace once via GET /api/v1/workspaces/me.
+   * The MCP token is bound to exactly one workspace, so no workspace
+   * env var or login step is needed.
+   */
   async getWorkspaceId(): Promise<string> {
-    await this.ensureAuth();
-    // ensureAuth guarantees workspaceId is set.
-    return this.workspaceId as string;
+    if (!this.workspaceId) {
+      const res = await this.fetchImpl(`${this.baseUrl}/api/v1/workspaces/me`, {
+        method: "GET",
+        headers: { authorization: `Bearer ${this.mcpToken}` },
+      });
+      if (res.status === 401) {
+        throw new NewsRadarError(401, "Invalid or expired MCP token — generate a new one in Settings → MCP-доступ");
+      }
+      if (!res.ok) {
+        throw new NewsRadarError(res.status, `NewsRadar workspace lookup failed (HTTP ${res.status})`);
+      }
+      const json = (await res.json()) as JsonRecord;
+      const data = (json.data ?? json) as JsonRecord;
+      const workspaceId = asString(data.id);
+      if (!workspaceId) {
+        throw new Error("NewsRadar /workspaces/me response did not contain a workspace id");
+      }
+      this.workspaceId = workspaceId;
+    }
+    return this.workspaceId;
   }
 
   /** GET /api/v1/agents?workspaceId=&limit= — agents are the topics (one agent = one subject area). */
@@ -380,47 +359,25 @@ export class NewsRadarClient {
   }
 
   private async ensureAuth(): Promise<void> {
-    if (!this.accessToken) {
-      await this.login();
-    }
-  }
-
-  private captureRefreshCookie(res: Response): void {
-    const headers = res.headers as Headers & { getSetCookie?: () => string[] };
-    const cookies = typeof headers.getSetCookie === "function" ? headers.getSetCookie() : [];
-    for (const cookie of cookies) {
-      if (cookie.startsWith("refresh_token=")) {
-        this.refreshCookie = cookie.split(";")[0];
-        return;
-      }
-    }
-    const single = res.headers.get("set-cookie");
-    if (single && single.includes("refresh_token=")) {
-      this.refreshCookie = single.split(";")[0];
-    }
+    await this.getWorkspaceId();
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
     await this.ensureAuth();
-    const data = await this.doRequest<T>(method, path, body, false);
-    return data;
+    return this.doRequest<T>(method, path, body);
   }
 
-  private async doRequest<T>(method: string, path: string, body: unknown, retried: boolean): Promise<T> {
-    const headers: Record<string, string> = { authorization: `Bearer ${this.accessToken as string}` };
+  private async doRequest<T>(method: string, path: string, body: unknown): Promise<T> {
+    const headers: Record<string, string> = { authorization: `Bearer ${this.mcpToken}` };
     if (body !== undefined) headers["content-type"] = "application/json";
     const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    if (res.status === 401 && !retried) {
-      try {
-        await this.refresh();
-      } catch {
-        await this.login();
-      }
-      return this.doRequest<T>(method, path, body, true);
+    if (res.status === 401) {
+      // Token-only auth: there is no refresh or re-login to fall back to.
+      throw new NewsRadarError(401, "Invalid or expired MCP token — generate a new one in Settings → MCP-доступ");
     }
     if (!res.ok) {
       const message = await readErrorMessage(res);
