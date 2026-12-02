@@ -57,6 +57,16 @@ export default defineConfig({
           env: workerEnv,
         },
       },
+      {
+        test: {
+          name: 'mcp',
+          root: './packages/mcp',
+          globals: true,
+          include: ['**/*.test.ts'],
+          exclude: ['**/node_modules/**', '**/dist/**'],
+          env: workerEnv,
+        },
+      },
     ],
   },
 });

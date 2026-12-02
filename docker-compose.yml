@@ -155,6 +155,31 @@ services:
       - newsradar
     # Coolify: static site served by nginx, port 80
 
+  mcp:
+    build:
+      context: .
+      dockerfile: packages/mcp/Dockerfile
+    container_name: newsradar-mcp
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEWSRADAR_API_URL: http://api:3001
+      NEWSRADAR_EMAIL: ${NEWSRADAR_EMAIL:?NEWSRADAR_EMAIL required}
+      NEWSRADAR_PASSWORD: ${NEWSRADAR_PASSWORD:?NEWSRADAR_PASSWORD required}
+      MCP_TRANSPORT: http
+      MCP_PORT: 3002
+    ports:
+      - "3002"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - newsradar
+    # Coolify: MCP server (Streamable HTTP on :3002, /mcp).
+    # No domain is attached by default — the port is internal until a
+    # domain is added for the mcp service in Coolify.
+    # Requires NEWSRADAR_EMAIL / NEWSRADAR_PASSWORD in Coolify env vars.
+
 volumes:
   newsradar_pgdata:
   newsradar_redisdata:

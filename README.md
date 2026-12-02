@@ -117,6 +117,34 @@ newsradar/
 
 ---
 
+## 🤖 MCP-сервер (`packages/mcp`)
+
+MCP-сервер для NewsRadar: AI-агент проверяет новости без веб-интерфейса.
+Один агент = одна тематика (`cybersec`, `ai`, `marketing`, `medical`, `design`).
+
+Инструменты: `list_agents`, `get_top_news` (топ-N по баллам по агентам,
+окно 24ч с fallback на 72ч — утренний «топ-5 про маркетинг и ИИ»),
+`list_articles`, `search_news`, `get_article`, `favorite_article`,
+`collect_agent` (тратит collection run — только по явной просьбе),
+`get_dashboard`.
+
+Локально (stdio, по умолчанию):
+
+```
+cd packages/mcp
+cp .env.example .env   # заполнить NEWSRADAR_EMAIL / NEWSRADAR_PASSWORD
+npm install && npm run build && npm start
+```
+
+В Coolify сервис `mcp` уже в `docker-compose.yml` (Streamable HTTP на
+`:3002`, `POST /mcp`, `GET /health`). Перед деплоем задайте в Coolify
+env vars `NEWSRADAR_EMAIL` и `NEWSRADAR_PASSWORD`, иначе деплой упадёт
+на проверке `NEWSRADAR_EMAIL required`, а предыдущий деплой продолжит
+работать. Порт 3002 внутренний, пока для сервиса `mcp` не добавлен
+домен в Coolify. Подробнее — `packages/mcp/README.md`.
+
+---
+
 ## 🧪 Тесты
 
 ```bash
