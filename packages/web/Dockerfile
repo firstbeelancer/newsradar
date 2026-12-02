@@ -3,7 +3,7 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 COPY packages/web/package.json ./
-RUN npm install
+RUN npm install --legacy-peer-deps
 
 COPY packages/web ./
 RUN npm run build
