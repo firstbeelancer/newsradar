@@ -1,3 +1,4 @@
+import { normalizeProviderBaseUrl } from "@newsradar/provider-http";
 import { and, eq, ne } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { aiProviders, xaiOauthConnections } from "../../db/schema.js";
@@ -180,7 +181,7 @@ function requireApiProvider(provider: AiProvider) {
 }
 
 function storedBaseUrl(provider: AiProvider): string {
-  return provider.baseUrl || defaultProviderUrls[provider.provider as ProviderProtocol];
+  return normalizeProviderBaseUrl(provider.baseUrl || defaultProviderUrls[provider.provider as ProviderProtocol]);
 }
 
 export async function updateProvider(
@@ -203,7 +204,7 @@ export async function updateProvider(
   if (data.model !== undefined) updates.model = data.model;
   if (data.baseUrl !== undefined) {
     const endpoint = getProviderEndpoint(data.baseUrl);
-    if (endpoint.baseUrl !== storedBaseUrl(existing).replace(/\/+$/, "")) {
+    if (endpoint.baseUrl !== storedBaseUrl(existing)) {
       if (!data.apiKey) {
         throw new AppError(400, "Для нового адреса API введи ключ заново", "PROVIDER_KEY_REQUIRED");
       }
@@ -310,14 +311,14 @@ export async function getProviderModels(
   const endpoint = getProviderEndpoint(input.baseUrl);
   const existing = input.providerId ? await getProviderById(input.providerId, workspaceId) : undefined;
   if (existing) requireApiProvider(existing);
-  const sameEndpoint = existing && endpoint.baseUrl === storedBaseUrl(existing).replace(/\/+$/, "");
+  const sameEndpoint = existing && endpoint.baseUrl === storedBaseUrl(existing);
   const apiKey = input.apiKey || (sameEndpoint && existing.apiKeyEncrypted ? decrypt(existing.apiKeyEncrypted) : "");
   if (!apiKey) {
     throw new AppError(400, "Введи API-ключ для этого адреса", "PROVIDER_KEY_REQUIRED");
   }
   const provider = sameEndpoint ? existing.provider : endpoint.provider;
   const models = await listProviderModels(provider, endpoint.baseUrl, apiKey);
-  return { models };
+  return { models, baseUrl: endpoint.baseUrl };
 }
 
 export async function testProviderConnection(id: string, workspaceId: string) {

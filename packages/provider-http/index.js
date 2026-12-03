@@ -33,6 +33,12 @@ export function publicProviderUrl(value) {
   return url;
 }
 
+export function normalizeProviderBaseUrl(value) {
+  const baseUrl = value.trim().replace(/\/+$/, "");
+  // CoArena documents /api for Anthropic SDKs, which append /v1 themselves.
+  return baseUrl === "https://coarena.ai/api" ? `${baseUrl}/v1` : baseUrl;
+}
+
 function lookupPublicAddress(hostname, options, callback) {
   lookup(hostname, { all: true, family: options.family }, (error, addresses) => {
     if (error) return callback(error);

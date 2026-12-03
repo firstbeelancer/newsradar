@@ -9,7 +9,7 @@
  * ------------------------------------------------------------------
  */
 
-import { fetchPublicProvider } from "@newsradar/provider-http";
+import { fetchPublicProvider, normalizeProviderBaseUrl } from "@newsradar/provider-http";
 import { and, desc, eq, ne } from "drizzle-orm";
 import { env } from "../config/env.js";
 import { db } from "../db/index.js";
@@ -266,7 +266,7 @@ function buildRequestBody(
 }
 
 function buildUrl(provider: string, baseUrl: string, model: string, stream: boolean): string {
-  baseUrl = baseUrl.replace(/\/+$/, "");
+  baseUrl = normalizeProviderBaseUrl(baseUrl);
   if (provider === "google" && !baseUrl.includes("/openai")) {
     // Native Google Gemini endpoint
     return `${baseUrl}/models/${encodeURIComponent(model.replace(/^models\//, ""))}:generateContent`;

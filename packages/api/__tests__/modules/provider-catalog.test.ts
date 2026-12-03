@@ -3,6 +3,21 @@ import { fetchPublicProvider } from "@newsradar/provider-http";
 import { getProviderEndpoint, listProviderModels } from "../../src/modules/ai-providers/catalog.js";
 
 describe("AI provider catalog", () => {
+  it("uses CoArena's inference API for the short base URL and leaves other hosts alone", async () => {
+    const baseUrl = "https://coarena.ai/api/v1";
+    for (const url of ["https://coarena.ai/api", "https://coarena.ai/api/", `${baseUrl}/models`, `${baseUrl}/chat/completions`]) {
+      expect(getProviderEndpoint(url)).toMatchObject({ provider: "openai", baseUrl });
+    }
+    expect(getProviderEndpoint("https://gateway.example/api").baseUrl).toBe("https://gateway.example/api");
+    const fetchImpl = vi.fn(async (url: URL) => {
+      expect(url.href).toBe(`${baseUrl}/models`);
+      return Response.json({ object: "list", data: [{ id: "claude-fable-5" }], has_more: false });
+    });
+    await expect(listProviderModels("openai", "https://coarena.ai/api", "test-key", fetchImpl)).resolves.toEqual([
+      { id: "claude-fable-5", label: "claude-fable-5" },
+    ]);
+  });
+
   it("takes a custom chat endpoint and keeps the exact model IDs from the provider", async () => {
     const { provider, baseUrl } = getProviderEndpoint(" https://gateway.example/api/v1/chat/completions/ ");
     expect(provider).toBe("openai");

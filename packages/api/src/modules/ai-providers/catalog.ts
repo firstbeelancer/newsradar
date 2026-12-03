@@ -1,4 +1,4 @@
-import { fetchPublicProvider, publicProviderUrl } from "@newsradar/provider-http";
+import { fetchPublicProvider, normalizeProviderBaseUrl, publicProviderUrl } from "@newsradar/provider-http";
 import { AppError } from "../../middleware/error-handler.js";
 
 export const defaultProviderUrls = {
@@ -35,7 +35,7 @@ export function getProviderEndpoint(value: string) {
   const googleCompatibility = known === "google" && /\/openai(?:\/|$)/.test(path);
   const provider = googleCompatibility ? "openai" : known ?? "openai";
   const basePath = path.replace(/\/(?:chat\/completions|models|messages)$/, "");
-  const baseUrl = path || !known ? `${url.origin}${basePath}` : defaultProviderUrls[known];
+  const baseUrl = normalizeProviderBaseUrl(path || !known ? `${url.origin}${basePath}` : defaultProviderUrls[known]);
   return { provider, baseUrl, name: host };
 }
 
@@ -85,7 +85,7 @@ export async function listProviderModels(
   const signal = AbortSignal.timeout(20_000);
   const catalog = new Map<string, ProviderModel>();
   const cursors = new Set<string>();
-  const url = new URL(`${baseUrl.replace(/\/+$/, "")}/models`);
+  const url = new URL(`${normalizeProviderBaseUrl(baseUrl)}/models`);
   for (let page = 0; page < 100; page += 1) {
     let data: Record<string, unknown>;
     try {

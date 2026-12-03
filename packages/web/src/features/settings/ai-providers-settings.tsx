@@ -68,6 +68,11 @@ interface ProviderModel {
   label: string;
 }
 
+interface ProviderCatalog {
+  models: ProviderModel[];
+  baseUrl?: string;
+}
+
 const PROCESS_OPTIONS = [
   { value: 'search', label: 'Сбор / Поиск' },
   { value: 'translation', label: 'Перевод' },
@@ -107,7 +112,7 @@ export function AIProvidersSettings() {
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, TestResult>>({});
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [catalog, setCatalog] = useState<ProviderModel[] | null>(null);
+  const [catalog, setCatalog] = useState<ProviderCatalog | null>(null);
   const [modelFilter, setModelFilter] = useState('');
   const [catalogError, setCatalogError] = useState('');
   const [loadingModels, setLoadingModels] = useState(false);
@@ -122,7 +127,7 @@ export function AIProvidersSettings() {
   const canUseSavedKey = Boolean(editingProvider?.hasKey && !endpointChanged);
   const canCheckConnection = Boolean(form.baseUrl.trim() && (form.apiKey.trim() || canUseSavedKey));
   const modelQuery = modelFilter.trim().toLowerCase();
-  const visibleModels = catalog?.filter(({ id, label }) =>
+  const visibleModels = catalog?.models.filter(({ id, label }) =>
     id.toLowerCase().includes(modelQuery) || label.toLowerCase().includes(modelQuery),
   );
 
@@ -194,12 +199,12 @@ export function AIProvidersSettings() {
     const request = catalogRequest.current;
     setLoadingModels(true);
     try {
-      const { models } = await apiPost<{ models: ProviderModel[] }>('/ai-providers/models', {
+      const result = await apiPost<ProviderCatalog>('/ai-providers/models', {
         baseUrl: form.baseUrl.trim(),
         apiKey: form.apiKey.trim() || undefined,
         providerId: editingProvider?.id,
       });
-      if (request === catalogRequest.current) setCatalog(models);
+      if (request === catalogRequest.current) setCatalog(result);
     } catch (err) {
       if (request === catalogRequest.current) {
         setCatalogError(err instanceof Error ? err.message : 'Не удалось загрузить модели');
@@ -674,10 +679,13 @@ export function AIProvidersSettings() {
               {catalogError && <p role="alert" className="text-xs text-danger">{catalogError}</p>}
               {catalog && (
                 <p role="status" className="text-xs text-muted-foreground">
-                  {catalog.length ? `Получено моделей: ${catalog.length}` : 'Провайдер вернул пустой список. Введи ID модели вручную.'}
+                  {catalog.models.length ? `Получено моделей: ${catalog.models.length}` : 'Провайдер вернул пустой список. Введи ID модели вручную.'}
                 </p>
               )}
-              {catalog && catalog.length > 0 && visibleModels && (
+              {catalog?.baseUrl && catalog.baseUrl !== form.baseUrl.trim().replace(/\/+$/, '') && (
+                <p className="break-all text-xs text-muted-foreground">Адрес API для этого подключения: {catalog.baseUrl}</p>
+              )}
+              {catalog && catalog.models.length > 0 && visibleModels && (
                 <div className="space-y-2">
                   <Input
                     aria-label="Поиск по списку моделей"
