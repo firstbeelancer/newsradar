@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { authMiddleware, requireMcpScope } from "../../middleware/auth.js";
+import { authMiddleware, authWithMcpScope } from "../../middleware/auth.js";
 import { workspaceAuth } from "../../middleware/workspace-auth.js";
 import { paginationQuerySchema } from "../../lib/pagination.js";
 import {
@@ -102,7 +102,7 @@ const updateSchema = z.object({
 // ─── Routes (all protected with workspaceAuth) ───
 
 // List agents
-router.get("/", authMiddleware, workspaceAuth, async (req, res, next) => {
+router.get("/", authWithMcpScope("news:read"), workspaceAuth, async (req, res, next) => {
   try {
     const { cursor, limit } = paginationQuerySchema.parse(req.query);
     const workspaceId = req.workspaceId!;
@@ -182,7 +182,7 @@ router.get("/:id/stats", authMiddleware, workspaceAuth, async (req, res, next) =
 });
 
 // Trigger collection
-router.post("/:id/collect", authMiddleware, workspaceAuth, requireMcpScope("news:collect"), async (req, res, next) => {
+router.post("/:id/collect", authWithMcpScope("news:collect"), workspaceAuth, async (req, res, next) => {
   try {
     const workspaceId = req.workspaceId!;
     const result = await triggerCollection(req.params.id, workspaceId, req.user!.sub);

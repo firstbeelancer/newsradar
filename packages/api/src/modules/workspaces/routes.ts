@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { authMiddleware } from "../../middleware/auth.js";
+import { authMiddleware, authWithMcpScope } from "../../middleware/auth.js";
 import { AppError } from "../../middleware/error-handler.js";
 import { getWorkspaceByUserId, createWorkspace, updateWorkspace, updatePlan } from "./service.js";
 
@@ -20,8 +20,12 @@ const updatePlanSchema = z.object({
 });
 
 // Get current user's workspace
-router.get("/me", authMiddleware, async (req, res, next) => {
+router.get("/me", authWithMcpScope("news:read", { requireWorkspaceQuery: false }), async (req, res, next) => {
   try {
+    if (req.mcpToken) {
+      res.json({ success: true, data: { id: req.mcpToken.workspaceId, scopes: req.mcpToken.scopes } });
+      return;
+    }
     const workspace = await getWorkspaceByUserId(req.user!.sub);
     res.json({ success: true, data: workspace });
   } catch (err) {

@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { authMiddleware } from "../../middleware/auth.js";
+import { authMiddleware, authWithMcpScope } from "../../middleware/auth.js";
 import { AppError } from "../../middleware/error-handler.js";
 import { paginationQuerySchema, encodeCursor, decodeCursor, type Cursor } from "../../lib/pagination.js";
 import { db } from "../../db/index.js";
@@ -21,7 +21,7 @@ function requireSearchParams(query: Record<string, unknown>) {
   return { workspaceId, q: q.trim() };
 }
 
-router.get("/articles", authMiddleware, async (req, res, next) => {
+router.get("/articles", authWithMcpScope("news:read"), async (req, res, next) => {
   try {
     const { cursor, limit } = paginationQuerySchema.parse(req.query);
     const { workspaceId, q } = requireSearchParams(req.query as Record<string, unknown>);

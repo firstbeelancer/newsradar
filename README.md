@@ -132,17 +132,18 @@ MCP-сервер для NewsRadar: AI-агент проверяет новост
 
 ```bash
 cd packages/mcp
-cp .env.example .env   # заполнить NEWSRADAR_MCP_TOKEN (Settings → MCP-доступ)
-npm install && npm run build && npm start
+cp .env.example .env   # заполнить NEWSRADAR_MCP_TOKEN (Настройки → MCP-доступ)
+npm install && npm run build
+node --env-file=.env dist/index.js
 ```
 
-В Coolify сервис `mcp` уже в `docker-compose.yml` (Streamable HTTP на
-`:3002`, `POST /mcp`, `GET /health`). Перед деплоем задайте в Coolify
-env var `NEWSRADAR_MCP_TOKEN` (токен — из Settings → MCP-доступ),
-иначе деплой упадёт на проверке `NEWSRADAR_MCP_TOKEN required`,
-а предыдущий деплой продолжит работать. Порт 3002 внутренний, пока
-для сервиса `mcp` не добавлен домен в Coolify.
-Подробнее — `packages/mcp/README.md`.
+Для удалённого агента откройте **Настройки → MCP-доступ**, создайте токен
+и скопируйте адрес сервера (`https://newsradar.tigerapps.pro/mcp`). В MCP-клиенте
+выберите **Streamable HTTP** и передайте заголовок `Authorization: Bearer <токен>`.
+Новые токены дают доступ к чтению новостей одного рабочего пространства.
+В Coolify используется тот же HTTPS-домен, что и для веб-приложения. Nginx
+направляет `/mcp` во внутренний сервис `mcp` из `docker-compose.yml`.
+Подробнее в [документации MCP](packages/mcp/README.md).
 
 ---
 

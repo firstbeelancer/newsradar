@@ -1,7 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { eq } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { mcpTokens, users } from "../db/schema.js";
+import { mcpTokens, users, workspaces } from "../db/schema.js";
 import { verifyAccessToken, type TokenPayload } from "../lib/jwt.js";
 import { hashToken } from "../lib/encryption.js";
 import { AppError } from "./error-handler.js";
@@ -10,7 +10,8 @@ import { AppError } from "./error-handler.js";
 export const MCP_TOKEN_PREFIX = "nr_mcp_";
 
 /** Default scopes granted to a newly generated MCP token. */
-export const MCP_DEFAULT_SCOPES = ["news:read", "news:favorite", "news:collect"] as const;
+export const MCP_DEFAULT_SCOPES = ["news:read"] as const;
+type McpScope = "news:read" | "news:favorite" | "news:collect";
 
 export interface McpTokenContext {
   id: string;
@@ -32,15 +33,21 @@ function unauthorized(next: NextFunction): void {
   next(new AppError(401, "Invalid or expired token", "UNAUTHORIZED"));
 }
 
-/**
- * Authenticates a request either with a JWT access token (browser / web UI)
- * or with an MCP access token (`nr_mcp_…`, Settings → MCP-доступ).
- *
- * MCP tokens are looked up by sha256 hash, must not be revoked or expired,
- * are bound to one workspace, and update last_used_at on every use.
- * The plain token value is never logged.
- */
 export async function authMiddleware(req: Request, _res: Response, next: NextFunction): Promise<void> {
+  await authenticate(req, next);
+}
+
+/** Opt a NewsRadar tool's API route in to MCP access with the specified scope. */
+export function authWithMcpScope(scope: McpScope, { requireWorkspaceQuery = true } = {}) {
+  return (req: Request, _res: Response, next: NextFunction) =>
+    authenticate(req, next, { scope, requireWorkspaceQuery });
+}
+
+async function authenticate(
+  req: Request,
+  next: NextFunction,
+  access?: { scope: McpScope; requireWorkspaceQuery: boolean },
+): Promise<void> {
   const header = req.headers.authorization;
   if (!header?.startsWith("Bearer ")) {
     return next(new AppError(401, "Missing or invalid Authorization header", "UNAUTHORIZED"));
@@ -50,6 +57,7 @@ export async function authMiddleware(req: Request, _res: Response, next: NextFun
 
   // ─── MCP access token ───
   if (token.startsWith(MCP_TOKEN_PREFIX)) {
+    if (!access) return unauthorized(next);
     try {
       const row = await db.query.mcpTokens.findFirst({
         where: eq(mcpTokens.tokenHash, hashToken(token)),
@@ -57,6 +65,17 @@ export async function authMiddleware(req: Request, _res: Response, next: NextFun
       if (!row || row.revokedAt || (row.expiresAt && row.expiresAt.getTime() <= Date.now())) {
         return unauthorized(next);
       }
+      const scopes = Array.isArray(row.scopes) ? (row.scopes as string[]) : [];
+      if (!scopes.includes(access.scope)) {
+        return next(new AppError(403, `MCP token lacks required scope: ${access.scope}`, "FORBIDDEN"));
+      }
+      if (access.requireWorkspaceQuery && req.query.workspaceId !== row.workspaceId) {
+        return next(new AppError(403, "MCP token belongs to a different workspace", "FORBIDDEN"));
+      }
+      const workspace = await db.query.workspaces.findFirst({
+        where: eq(workspaces.id, row.workspaceId),
+      });
+      if (workspace?.userId !== row.userId) return unauthorized(next);
       const owner = await db.query.users.findFirst({
         where: eq(users.id, row.userId),
       });
@@ -67,7 +86,7 @@ export async function authMiddleware(req: Request, _res: Response, next: NextFun
       req.mcpToken = {
         id: row.id,
         workspaceId: row.workspaceId,
-        scopes: Array.isArray(row.scopes) ? (row.scopes as string[]) : [],
+        scopes,
       };
       // Best-effort: a failed last_used_at update must not break the request.
       try {
@@ -92,17 +111,4 @@ export async function authMiddleware(req: Request, _res: Response, next: NextFun
   } catch {
     unauthorized(next);
   }
-}
-
-/**
- * Gate a write action behind an MCP scope. JWT-authenticated requests
- * (web UI) are unaffected — only MCP-token requests are scope-checked.
- */
-export function requireMcpScope(scope: string) {
-  return (req: Request, _res: Response, next: NextFunction): void => {
-    if (req.mcpToken && !req.mcpToken.scopes.includes(scope)) {
-      return next(new AppError(403, `MCP token lacks required scope: ${scope}`, "FORBIDDEN"));
-    }
-    next();
-  };
 }

@@ -197,7 +197,7 @@ export function McpSettings() {
       <div>
         <h2 className="text-lg font-semibold">MCP-доступ</h2>
         <p className="text-sm text-muted-foreground">
-          Токены для подключения MCP-сервера к NewsRadar — вместо email и пароля
+          Токены для подключения агентов к новостям в NewsRadar.
         </p>
       </div>
 
@@ -206,11 +206,11 @@ export function McpSettings() {
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <Link2 className="h-5 w-5" />
-            Endpoint MCP-сервера
+            Адрес MCP-сервера
           </CardTitle>
           <CardDescription>
-            Этот URL и токен ниже — всё, что нужно MCP-клиенту для подключения.
-            Токен привязан к вашему workspace и действует только на него.
+            В настройках агента выберите Streamable HTTP, вставьте этот адрес и передайте
+            токен в заголовке Authorization как Bearer-токен.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -236,7 +236,8 @@ export function McpSettings() {
             Новый токен
           </CardTitle>
           <CardDescription>
-            Токен можно отозвать в любой момент — удалите его из списка ниже.
+            Новый токен даёт право читать новости этого рабочего пространства.
+            Чтобы отозвать доступ, удалите токен из списка ниже.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

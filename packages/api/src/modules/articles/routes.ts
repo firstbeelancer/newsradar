@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { authMiddleware, requireMcpScope } from "../../middleware/auth.js";
+import { authMiddleware, authWithMcpScope } from "../../middleware/auth.js";
 import { AppError } from "../../middleware/error-handler.js";
 import { paginationQuerySchema } from "../../lib/pagination.js";
 import {
@@ -53,7 +53,7 @@ const favoriteBodySchema = z.object({
 // ─── Routes ───
 
 // List articles (with filters)
-router.get("/", authMiddleware, async (req, res, next) => {
+router.get("/", authWithMcpScope("news:read"), async (req, res, next) => {
   try {
     const { cursor, limit } = paginationQuerySchema.parse(req.query);
     const filters = listQuerySchema.parse(req.query);
@@ -212,7 +212,7 @@ router.delete("/translations/:id", authMiddleware, async (req, res, next) => {
 });
 
 // Get article details
-router.get("/:id", authMiddleware, async (req, res, next) => {
+router.get("/:id", authWithMcpScope("news:read"), async (req, res, next) => {
   try {
     const workspaceId = req.query.workspaceId as string;
     if (!workspaceId) throw new AppError(400, "workspaceId required", "VALIDATION_ERROR");
@@ -225,7 +225,7 @@ router.get("/:id", authMiddleware, async (req, res, next) => {
 });
 
 // Get article with score
-router.get("/:id/score", authMiddleware, async (req, res, next) => {
+router.get("/:id/score", authWithMcpScope("news:read"), async (req, res, next) => {
   try {
     const workspaceId = req.query.workspaceId as string;
     if (!workspaceId) throw new AppError(400, "workspaceId required", "VALIDATION_ERROR");
@@ -251,7 +251,7 @@ router.get("/:id/deepsearch", authMiddleware, async (req, res, next) => {
 });
 
 // Add to favorites
-router.post("/:id/favorite", authMiddleware, requireMcpScope("news:favorite"), async (req, res, next) => {
+router.post("/:id/favorite", authWithMcpScope("news:favorite"), async (req, res, next) => {
   try {
     const workspaceId = req.query.workspaceId as string;
     if (!workspaceId) throw new AppError(400, "workspaceId required", "VALIDATION_ERROR");

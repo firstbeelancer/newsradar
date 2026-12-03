@@ -11,7 +11,7 @@ function fail(message: string): { content: Array<{ type: "text"; text: string }>
 }
 
 /** Register all NewsRadar tools on the given MCP server. */
-export function registerTools(server: McpServer, client: NewsRadarClient): void {
+export function registerTools(server: McpServer, client: NewsRadarClient, scopes?: string[]): void {
   server.tool(
     "list_agents",
     "List NewsRadar agents. One agent = one topic (subject area: cybersec, ai, marketing, medical, design). Returns id, name, description, subjectArea, articleCount, sourceCount. Use the id for the other tools, or the name/subjectArea with get_top_news.",
@@ -102,7 +102,7 @@ export function registerTools(server: McpServer, client: NewsRadarClient): void 
     },
   );
 
-  server.tool(
+  if (!scopes || scopes.includes("news:favorite")) server.tool(
     "favorite_article",
     "Mark an article as a favorite (a keeper for publishing). Favorites are limited by plan (100 on free, 1000 on pro) and are never deleted by the 3-day article cleanup.",
     {
@@ -119,7 +119,7 @@ export function registerTools(server: McpServer, client: NewsRadarClient): void 
     },
   );
 
-  server.tool(
+  if (!scopes || scopes.includes("news:collect")) server.tool(
     "collect_agent",
     "Trigger a fresh news collection for one agent (queues fetch jobs for all its active sources). NOTE: this spends a collection run against the workspace usage limit — use it only when the user explicitly asks for a fresh collection.",
     {

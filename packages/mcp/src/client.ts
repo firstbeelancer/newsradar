@@ -22,6 +22,11 @@ export interface NewsRadarClientOptions {
   fetchImpl?: typeof fetch;
 }
 
+interface McpAccess {
+  workspaceId: string;
+  scopes: string[];
+}
+
 export interface AgentSummary {
   id: string;
   name: string;
@@ -113,7 +118,7 @@ export class NewsRadarClient {
   private readonly baseUrl: string;
   private readonly mcpToken: string;
   private readonly fetchImpl: typeof fetch;
-  private workspaceId: string | null = null;
+  private access: McpAccess | undefined;
 
   constructor(options: NewsRadarClientOptions = {}) {
     const rawBase = options.baseUrl ?? process.env.NEWSRADAR_API_URL ?? "https://newsradar.tigerapps.pro";
@@ -134,26 +139,22 @@ export class NewsRadarClient {
    * env var or login step is needed.
    */
   async getWorkspaceId(): Promise<string> {
-    if (!this.workspaceId) {
-      const res = await this.fetchImpl(`${this.baseUrl}/api/v1/workspaces/me`, {
-        method: "GET",
-        headers: { authorization: `Bearer ${this.mcpToken}` },
-      });
-      if (res.status === 401) {
-        throw new NewsRadarError(401, "Invalid or expired MCP token — generate a new one in Settings → MCP-доступ");
-      }
-      if (!res.ok) {
-        throw new NewsRadarError(res.status, `NewsRadar workspace lookup failed (HTTP ${res.status})`);
-      }
-      const json = (await res.json()) as JsonRecord;
-      const data = (json.data ?? json) as JsonRecord;
+    return (await this.getAccess()).workspaceId;
+  }
+
+  async getAccess(): Promise<McpAccess> {
+    if (!this.access) {
+      const data = await this.doRequest<JsonRecord>("GET", "/api/v1/workspaces/me", undefined);
       const workspaceId = asString(data.id);
       if (!workspaceId) {
         throw new Error("NewsRadar /workspaces/me response did not contain a workspace id");
       }
-      this.workspaceId = workspaceId;
+      const scopes = Array.isArray(data.scopes)
+        ? data.scopes.filter((scope): scope is string => typeof scope === "string")
+        : [];
+      this.access = { workspaceId, scopes };
     }
-    return this.workspaceId;
+    return this.access;
   }
 
   /** GET /api/v1/agents?workspaceId=&limit= — agents are the topics (one agent = one subject area). */
@@ -374,6 +375,8 @@ export class NewsRadarClient {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
     });
     if (res.status === 401) {
       // Token-only auth: there is no refresh or re-login to fall back to.

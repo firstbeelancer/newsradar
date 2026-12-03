@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { authMiddleware } from "../../middleware/auth.js";
+import { authMiddleware, authWithMcpScope } from "../../middleware/auth.js";
 import { getDashboardData, collectAllAgents, getPipelineStatus, retryStuckPipeline } from "./service.js";
 
 const router = Router();
@@ -9,7 +9,7 @@ const workspaceQuerySchema = z.object({
   workspaceId: z.string().uuid(),
 });
 
-router.get("/", authMiddleware, async (req, res, next) => {
+router.get("/", authWithMcpScope("news:read"), async (req, res, next) => {
   try {
     const { workspaceId } = workspaceQuerySchema.parse(req.query);
     const data = await getDashboardData({ userId: req.user!.sub, workspaceId });

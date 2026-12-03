@@ -23,20 +23,18 @@ goes to the channel.
 | `collect_agent` | Trigger a fresh collection for an agent — **spends a collection run**, use only on explicit request |
 | `get_dashboard` | Workspace totals, per-agent counts, last operations |
 
-## Auth — token only
+## Connect a remote agent
 
-The server authenticates to the NewsRadar API with a single MCP access
-token (`NEWSRADAR_MCP_TOKEN`, env var only — never hardcoded). Generate it
-in the web UI: **Settings → MCP-доступ → «Сгенерировать токен»**, copy the
-token and the endpoint, and paste them into the MCP client config.
+1. In NewsRadar, open **Настройки → MCP-доступ → Сгенерировать токен**.
+2. In your agent's MCP settings, choose **Streamable HTTP** and enter
+   `https://newsradar.tigerapps.pro/mcp`.
+3. Paste the token in the Bearer token field. If your client takes custom
+   headers, add `Authorization: Bearer <token>`.
 
-There is no email/password login for MCP — no login, no refresh, no
-re-login. If the token is missing, the server exits with a clear error
-(`NEWSRADAR_MCP_TOKEN is required — generate it in Settings → MCP-доступ`);
-if it is rejected (401), the client fails instead of retrying. The token
-is bound to one workspace, which the client discovers via
-`GET /api/v1/workspaces/me`. Tokens are never logged, can be copied again
-anytime from Settings, and stop working immediately when deleted there.
+New tokens grant read access to news in one workspace. The HTTP server
+validates the token on every request and lists tools according to its scopes.
+The favorite and collection tools require their corresponding write scopes.
+Delete a token in Settings to revoke it immediately.
 
 ## Run locally (stdio, default)
 
@@ -45,7 +43,7 @@ cd packages/mcp
 cp .env.example .env   # fill NEWSRADAR_MCP_TOKEN
 npm install
 npm run build
-npm start
+node --env-file=.env dist/index.js
 ```
 
 Example MCP client config (Claude Code / any MCP client):
@@ -75,18 +73,11 @@ MCP_TRANSPORT=http MCP_PORT=3002 npm start
 
 ## Deploy (Coolify)
 
-The `mcp` service is part of `docker-compose.yml` (builds
-`packages/mcp/Dockerfile`, talks to the API at `http://api:3001`).
-Set these env vars in Coolify before / right after deploy:
-
-| Variable | Value |
-|---|---|
-| `NEWSRADAR_MCP_TOKEN` | MCP token from Settings → MCP-доступ (`nr_mcp_…`) |
-
-Without it the compose deploy fails (`NEWSRADAR_MCP_TOKEN required`) and
-the previous deployment keeps running — set the var and redeploy.
-The MCP HTTP port (3002) is internal until a domain is added for the
-`mcp` service in Coolify.
+The `mcp` service in `docker-compose.yml` uses the internal API at
+`http://api:3001`. The `web` service proxies `/mcp` on the main HTTPS domain
+to internal port 3002. Agent credentials arrive in the request header.
+Clients that send an `Origin` header must match `MCP_ALLOWED_ORIGIN`, which
+defaults to `https://${DOMAIN}` in Compose.
 
 ## Tests
 

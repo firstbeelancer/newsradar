@@ -71,7 +71,7 @@ vi.mock("../../src/lib/jwt.js", () => ({
   verifyRefreshToken: () => ({ sub: "user-1" }),
 }));
 
-import { authMiddleware, requireMcpScope } from "../../src/middleware/auth.js";
+import { authMiddleware, authWithMcpScope } from "../../src/middleware/auth.js";
 import { workspaceAuth } from "../../src/middleware/workspace-auth.js";
 import {
   createMcpToken,
@@ -82,6 +82,7 @@ import {
 
 const USER_ID = "user-1";
 const WORKSPACE_ID = "ws-1";
+const readNewsAuth = authWithMcpScope("news:read");
 
 function mockReq(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return { headers: {}, query: {}, params: {}, body: {}, ...overrides };
@@ -108,7 +109,7 @@ describe("mcp-tokens service", () => {
     expect(created.token.startsWith("nr_mcp_")).toBe(true);
     expect(created.token).toHaveLength(47); // "nr_mcp_" + 40 hex chars
     expect(created.tokenPrefix.startsWith("nr_mcp_")).toBe(true);
-    expect(created.scopes).toEqual(["news:read", "news:favorite", "news:collect"]);
+    expect(created.scopes).toEqual(["news:read"]);
     expect(created.expiresAt).toBeNull();
   });
 
@@ -168,15 +169,18 @@ describe("authMiddleware with MCP tokens", () => {
   it("accepts a valid MCP token: sets req.user + req.mcpToken, 200 path", async () => {
     const created = await createMcpToken(USER_ID, WORKSPACE_ID, "Валидный", null);
     mockDb.tokenRow = { ...mockDb.tokens[0], revokedAt: null, expiresAt: null };
-    const req = mockReq({ headers: { authorization: `Bearer ${created.token}` } });
+    const req = mockReq({
+      headers: { authorization: `Bearer ${created.token}` },
+      query: { workspaceId: WORKSPACE_ID },
+    });
     const next = vi.fn();
-    await authMiddleware(req as never, {} as never, next);
+    await readNewsAuth(req as never, {} as never, next);
     expect(next).toHaveBeenCalledTimes(1);
     expect(next.mock.calls[0]?.length).toBe(0); // no error passed
     expect((req as Record<string, unknown>).user).toMatchObject({ sub: USER_ID, email: "owner@example.com" });
     expect((req as Record<string, unknown>).mcpToken).toMatchObject({
       workspaceId: WORKSPACE_ID,
-      scopes: ["news:read", "news:favorite", "news:collect"],
+      scopes: ["news:read"],
     });
   });
 
@@ -185,7 +189,7 @@ describe("authMiddleware with MCP tokens", () => {
     mockDb.tokenRow = { ...mockDb.tokens[0], revokedAt: null, expiresAt: new Date(Date.now() - 1000) };
     const req = mockReq({ headers: { authorization: `Bearer ${created.token}` } });
     const next = vi.fn();
-    await authMiddleware(req as never, {} as never, next);
+    await readNewsAuth(req as never, {} as never, next);
     expect(next.mock.calls[0]?.[0]).toMatchObject({ statusCode: 401 });
   });
 
@@ -194,7 +198,7 @@ describe("authMiddleware with MCP tokens", () => {
     mockDb.tokenRow = { ...mockDb.tokens[0], revokedAt: new Date(), expiresAt: null };
     const req = mockReq({ headers: { authorization: `Bearer ${created.token}` } });
     const next = vi.fn();
-    await authMiddleware(req as never, {} as never, next);
+    await readNewsAuth(req as never, {} as never, next);
     expect(next.mock.calls[0]?.[0]).toMatchObject({ statusCode: 401 });
   });
 
@@ -202,8 +206,29 @@ describe("authMiddleware with MCP tokens", () => {
     mockDb.tokenRow = null;
     const req = mockReq({ headers: { authorization: "Bearer nr_mcp_0000000000000000000000000000000000000000" } });
     const next = vi.fn();
+    await readNewsAuth(req as never, {} as never, next);
+    expect(next.mock.calls[0]?.[0]).toMatchObject({ statusCode: 401 });
+  });
+
+  it("rejects even a valid MCP token on JWT-only endpoints", async () => {
+    const created = await createMcpToken(USER_ID, WORKSPACE_ID, "Только MCP", null);
+    mockDb.tokenRow = mockDb.tokens[0] ?? null;
+    const req = mockReq({ headers: { authorization: `Bearer ${created.token}` } });
+    const next = vi.fn();
     await authMiddleware(req as never, {} as never, next);
     expect(next.mock.calls[0]?.[0]).toMatchObject({ statusCode: 401 });
+  });
+
+  it("blocks another workspace before a news route can handle the request", async () => {
+    const created = await createMcpToken(USER_ID, WORKSPACE_ID, "Чужое пространство", null);
+    mockDb.tokenRow = mockDb.tokens[0] ?? null;
+    const req = mockReq({
+      headers: { authorization: `Bearer ${created.token}` },
+      query: { workspaceId: "another-workspace" },
+    });
+    const next = vi.fn();
+    await readNewsAuth(req as never, {} as never, next);
+    expect(next.mock.calls[0]?.[0]).toMatchObject({ statusCode: 403 });
   });
 
   it("keeps JWT auth working (mocked verify in setup)", async () => {
@@ -248,27 +273,37 @@ describe("workspaceAuth with MCP tokens", () => {
   });
 });
 
-describe("requireMcpScope", () => {
-  it("returns 403 when the MCP token lacks the required scope", () => {
-    const req = mockReq({ mcpToken: { id: "tok-1", workspaceId: WORKSPACE_ID, scopes: ["news:read"] } });
+describe("MCP write scopes", () => {
+  const collectAuth = authWithMcpScope("news:collect");
+
+  it("returns 403 when the MCP token lacks the required scope", async () => {
+    const created = await createMcpToken(USER_ID, WORKSPACE_ID, "Только чтение", null);
+    mockDb.tokenRow = mockDb.tokens[0] ?? null;
+    const req = mockReq({
+      headers: { authorization: `Bearer ${created.token}` },
+      query: { workspaceId: WORKSPACE_ID },
+    });
     const next = vi.fn();
-    requireMcpScope("news:collect")(req as never, {} as never, next);
+    await collectAuth(req as never, {} as never, next);
     expect(next.mock.calls[0]?.[0]).toMatchObject({ statusCode: 403 });
   });
 
-  it("passes when the MCP token has the required scope", () => {
+  it("passes when an existing MCP token has the required scope", async () => {
+    const created = await createMcpToken(USER_ID, WORKSPACE_ID, "Сбор", null);
+    mockDb.tokenRow = { ...mockDb.tokens[0], scopes: ["news:read", "news:collect"] };
     const req = mockReq({
-      mcpToken: { id: "tok-1", workspaceId: WORKSPACE_ID, scopes: ["news:read", "news:collect"] },
+      headers: { authorization: `Bearer ${created.token}` },
+      query: { workspaceId: WORKSPACE_ID },
     });
     const next = vi.fn();
-    requireMcpScope("news:collect")(req as never, {} as never, next);
+    await collectAuth(req as never, {} as never, next);
     expect(next.mock.calls[0]?.length).toBe(0);
   });
 
-  it("does not gate JWT-authenticated requests (no mcpToken)", () => {
-    const req = mockReq({ user: { sub: USER_ID } });
+  it("continues accepting JWTs for web UI requests", async () => {
+    const req = mockReq({ headers: { authorization: "Bearer some.jwt.token" } });
     const next = vi.fn();
-    requireMcpScope("news:collect")(req as never, {} as never, next);
+    await collectAuth(req as never, {} as never, next);
     expect(next.mock.calls[0]?.length).toBe(0);
   });
 });
