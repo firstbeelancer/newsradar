@@ -1,9 +1,10 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { db } from "../../db/index.js";
-import { aiProviders } from "../../db/schema.js";
+import { aiProviders, xaiOauthConnections } from "../../db/schema.js";
 import type { AiProvider, NewAiProvider } from "../../db/types.js";
 import { encrypt, decrypt } from "../../lib/encryption.js";
 import { AppError } from "../../middleware/error-handler.js";
+import { defaultProviderUrls, getProviderEndpoint, listProviderModels, type ProviderProtocol } from "./catalog.js";
 
 export const AI_PROVIDER_PROCESS_VALUES = [
   "search",
@@ -67,7 +68,7 @@ async function clearProcessAssignments(
 
 async function backfillLegacyAssignments(workspaceId: string) {
   const activeProviders = await db.query.aiProviders.findMany({
-    where: and(eq(aiProviders.workspaceId, workspaceId), eq(aiProviders.isActive, true)),
+    where: and(eq(aiProviders.workspaceId, workspaceId), eq(aiProviders.isActive, true), ne(aiProviders.type, "oauth")),
   });
 
   if (activeProviders.length !== 1) {
@@ -98,7 +99,7 @@ export async function resolveProviderForProcess(
   await backfillLegacyAssignments(workspaceId);
 
   const providers = await db.query.aiProviders.findMany({
-    where: and(eq(aiProviders.workspaceId, workspaceId), eq(aiProviders.isActive, true)),
+    where: and(eq(aiProviders.workspaceId, workspaceId), eq(aiProviders.isActive, true), ne(aiProviders.type, "oauth")),
   });
 
   const assignedProviders = providers.filter((provider) =>
@@ -124,20 +125,15 @@ export async function resolveProviderForProcess(
   return pool[0];
 }
 
-export async function createProvider(data: Omit<NewAiProvider, "apiKeyEncrypted"> & { apiKey?: string }) {
-  let apiKeyEncrypted: string | null = null;
+export async function createProvider({ apiKey, ...data }: Omit<NewAiProvider, "apiKeyEncrypted"> & { apiKey?: string }) {
   const assignedTo = normalizeAssignedTo(data.assignedTo as string[] | undefined);
-
-  if (data.apiKey) {
-    apiKeyEncrypted = encrypt(data.apiKey);
-  }
 
   const [provider] = await db
     .insert(aiProviders)
     .values({
       ...data,
       assignedTo,
-      apiKeyEncrypted,
+      apiKeyEncrypted: apiKey ? encrypt(apiKey) : null,
     })
     .returning();
 
@@ -164,12 +160,27 @@ export async function listProviders(workspaceId: string) {
     orderBy: [aiProviders.createdAt],
   });
 
-  return rows.map((provider) => ({
+  return rows.map(publicProvider);
+}
+
+export function publicProvider({ apiKeyEncrypted, ...provider }: AiProvider) {
+  const isSubscription = provider.type === "oauth";
+  return {
     ...provider,
-    assignedTo: normalizeAssignedTo(provider.assignedTo as string[] | undefined),
-    apiKeyEncrypted: undefined,
-    hasKey: !!provider.apiKeyEncrypted,
-  }));
+    assignedTo: isSubscription ? [] : normalizeAssignedTo(provider.assignedTo as string[] | undefined),
+    isActive: !isSubscription && provider.isActive,
+    hasKey: !isSubscription && Boolean(apiKeyEncrypted),
+  };
+}
+
+function requireApiProvider(provider: AiProvider) {
+  if (provider.type === "oauth") {
+    throw new AppError(409, "Подключение по подписке отключено", "PROVIDER_OAUTH_DISABLED");
+  }
+}
+
+function storedBaseUrl(provider: AiProvider): string {
+  return provider.baseUrl || defaultProviderUrls[provider.provider as ProviderProtocol];
 }
 
 export async function updateProvider(
@@ -185,11 +196,21 @@ export async function updateProvider(
   }>
 ) {
   const existing = await getProviderById(id, workspaceId);
+  requireApiProvider(existing);
 
   const updates: Partial<AiProvider> = {};
   if (data.name !== undefined) updates.name = data.name;
   if (data.model !== undefined) updates.model = data.model;
-  if (data.baseUrl !== undefined) updates.baseUrl = data.baseUrl;
+  if (data.baseUrl !== undefined) {
+    const endpoint = getProviderEndpoint(data.baseUrl);
+    if (endpoint.baseUrl !== storedBaseUrl(existing).replace(/\/+$/, "")) {
+      if (!data.apiKey) {
+        throw new AppError(400, "Для нового адреса API введи ключ заново", "PROVIDER_KEY_REQUIRED");
+      }
+      updates.baseUrl = endpoint.baseUrl;
+      updates.provider = endpoint.provider;
+    }
+  }
   if (data.isActive !== undefined) updates.isActive = data.isActive;
 
   const nextAssignedTo =
@@ -220,6 +241,7 @@ export async function updateProvider(
 
 export async function duplicateProvider(id: string, workspaceId: string) {
   const existing = await getProviderById(id, workspaceId);
+  requireApiProvider(existing);
   const [copy] = await db
     .insert(aiProviders)
     .values({
@@ -248,6 +270,7 @@ export async function assignProviderProcesses(
   workspaceId: string,
   processes: string[]
 ) {
+  requireApiProvider(await getProviderById(id, workspaceId));
   const assignedTo = normalizeAssignedTo(processes);
   const [updated] = await db
     .update(aiProviders)
@@ -270,145 +293,47 @@ export async function assignProviderProcesses(
 }
 
 export async function deleteProvider(id: string, workspaceId: string) {
-  await getProviderById(id, workspaceId);
-  await db.delete(aiProviders).where(and(eq(aiProviders.id, id), eq(aiProviders.workspaceId, workspaceId)));
+  const provider = await getProviderById(id, workspaceId);
+  await db.transaction(async (tx) => {
+    await tx.delete(aiProviders).where(and(eq(aiProviders.id, id), eq(aiProviders.workspaceId, workspaceId)));
+    if (provider.type === "oauth") {
+      await tx.delete(xaiOauthConnections).where(eq(xaiOauthConnections.workspaceId, workspaceId));
+    }
+  });
   return { deleted: true };
+}
+
+export async function getProviderModels(
+  workspaceId: string,
+  input: { baseUrl: string; apiKey?: string; providerId?: string },
+) {
+  const endpoint = getProviderEndpoint(input.baseUrl);
+  const existing = input.providerId ? await getProviderById(input.providerId, workspaceId) : undefined;
+  if (existing) requireApiProvider(existing);
+  const sameEndpoint = existing && endpoint.baseUrl === storedBaseUrl(existing).replace(/\/+$/, "");
+  const apiKey = input.apiKey || (sameEndpoint && existing.apiKeyEncrypted ? decrypt(existing.apiKeyEncrypted) : "");
+  if (!apiKey) {
+    throw new AppError(400, "Введи API-ключ для этого адреса", "PROVIDER_KEY_REQUIRED");
+  }
+  const provider = sameEndpoint ? existing.provider : endpoint.provider;
+  const models = await listProviderModels(provider, endpoint.baseUrl, apiKey);
+  return { models };
 }
 
 export async function testProviderConnection(id: string, workspaceId: string) {
   const provider = await getProviderById(id, workspaceId);
-
-  if (!provider.apiKeyEncrypted) {
+  requireApiProvider(provider);
+  try {
+    const { models } = await getProviderModels(workspaceId, { providerId: id, baseUrl: storedBaseUrl(provider) });
     return {
-      success: false,
-      message: "No API key configured for this provider",
+      success: true,
+      message: models.some(({ id: modelId }) => modelId === provider.model)
+        ? "Подключение проверено, модель найдена в списке"
+        : "Список получен. Сохранённой модели в нём нет",
+      model: provider.model,
     };
-  }
-
-  const apiKey = decrypt(provider.apiKeyEncrypted);
-  const baseUrl = provider.baseUrl ?? getDefaultBaseUrl(provider.provider);
-
-  try {
-    return await pingProvider(provider.provider, baseUrl, apiKey, provider.model);
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Connection failed";
+    const message = err instanceof AppError ? err.message : "Не удалось проверить подключение";
     return { success: false, message };
-  }
-}
-
-function getDefaultBaseUrl(provider: string): string {
-  switch (provider) {
-    case "openai":
-      return "https://api.openai.com/v1";
-    case "anthropic":
-      return "https://api.anthropic.com/v1";
-    case "openrouter":
-      return "https://openrouter.ai/api/v1";
-    case "google":
-      return "https://generativelanguage.googleapis.com/v1";
-    case "xai":
-      return "https://api.x.ai/v1";
-    default:
-      return "https://api.openai.com/v1";
-  }
-}
-
-async function pingProvider(
-  provider: string,
-  baseUrl: string,
-  apiKey: string,
-  model: string
-): Promise<{ success: boolean; message: string; model?: string }> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
-
-  try {
-    if (provider === "openai" || provider === "openrouter" || provider === "xai") {
-      const response = await fetch(`${baseUrl}/models`, {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        signal: controller.signal,
-      });
-
-      clearTimeout(timeout);
-
-      if (!response.ok) {
-        const error = await response.text();
-        return {
-          success: false,
-          message: `API error ${response.status}: ${error.slice(0, 200)}`,
-        };
-      }
-
-      const data = (await response.json()) as { data?: Array<{ id: string }> };
-      const modelAvailable = data.data?.some((item) => item.id.includes(model.split("/").pop() ?? model));
-
-      return {
-        success: true,
-        message: modelAvailable
-          ? `Connected. Model "${model}" is available.`
-          : `Connected. Model "${model}" not found in available models.`,
-        model,
-      };
-    }
-
-    if (provider === "anthropic") {
-      const response = await fetch(`${baseUrl}/models`, {
-        method: "GET",
-        headers: {
-          "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
-        },
-        signal: controller.signal,
-      });
-
-      clearTimeout(timeout);
-
-      if (!response.ok) {
-        const error = await response.text();
-        return {
-          success: false,
-          message: `API error ${response.status}: ${error.slice(0, 200)}`,
-        };
-      }
-
-      return {
-        success: true,
-        message: "Connected to Anthropic API successfully",
-        model,
-      };
-    }
-
-    if (provider === "google") {
-      const response = await fetch(`${baseUrl}/models?key=${apiKey}`, {
-        method: "GET",
-        signal: controller.signal,
-      });
-
-      clearTimeout(timeout);
-
-      if (!response.ok) {
-        const error = await response.text();
-        return {
-          success: false,
-          message: `API error ${response.status}: ${error.slice(0, 200)}`,
-        };
-      }
-
-      return {
-        success: true,
-        message: "Connected to Google Generative Language API successfully",
-        model,
-      };
-    }
-
-    return { success: false, message: `Unsupported provider: ${provider}` };
-  } catch (err) {
-    clearTimeout(timeout);
-    const message = err instanceof Error ? err.message : "Unknown error";
-    return { success: false, message: `Connection error: ${message}` };
   }
 }

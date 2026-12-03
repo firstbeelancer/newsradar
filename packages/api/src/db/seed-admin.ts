@@ -35,7 +35,7 @@ const SEED_AI_PROVIDERS = [
 
 /**
  * Ensures that seed users exist in the database with correct passwords.
- * Also seeds default AI providers and editorial templates for the user's workspace.
+ * Seeds providers for new users and ensures editorial templates exist.
  * Runs on every API startup and is safe to call repeatedly.
  */
 export async function seedAdminUsers(): Promise<void> {
@@ -97,7 +97,7 @@ export async function seedAdminUsers(): Promise<void> {
       }
 
       if (workspaceId) {
-        await seedAIProviders(workspaceId);
+        if (!existing) await seedAIProviders(workspaceId);
         await seedDefaultTemplates(workspaceId);
       }
     } catch (err) {

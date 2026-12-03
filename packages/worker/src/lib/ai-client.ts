@@ -9,15 +9,12 @@
  * ------------------------------------------------------------------
  */
 
-import { and, desc, eq } from "drizzle-orm";
+import { fetchPublicProvider } from "@newsradar/provider-http";
+import { and, desc, eq, ne } from "drizzle-orm";
 import { env } from "../config/env.js";
 import { db } from "../db/index.js";
 import { aiProviders } from "../db/schema.js";
 import { decrypt } from "./encryption.js";
-import {
-  isXaiOauthMarkerKey,
-  resolveWorkspaceXaiOauthCredentials,
-} from "./xai-oauth-credentials.js";
 
 export interface AiMessage {
   role: "system" | "user" | "assistant";
@@ -127,7 +124,7 @@ async function resolveProvider(
     const providers = await db
       .select()
       .from(aiProviders)
-      .where(and(eq(aiProviders.workspaceId, opts.workspaceId), eq(aiProviders.isActive, true)))
+      .where(and(eq(aiProviders.workspaceId, opts.workspaceId), eq(aiProviders.isActive, true), ne(aiProviders.type, "oauth")))
       .orderBy(desc(aiProviders.updatedAt), desc(aiProviders.createdAt));
 
     const assigned = providers.filter((provider) =>
@@ -144,44 +141,14 @@ async function resolveProvider(
     const selected = explicit ?? pool[0];
     if (selected?.apiKeyEncrypted) {
       const providerName = selected.provider as "openai" | "anthropic" | "openrouter" | "google" | "xai";
-      let apiKey = decrypt(selected.apiKeyEncrypted);
-      let baseUrl =
+      const baseUrl =
         selected.baseUrl ??
         resolveEnvProvider({ provider: providerName }).baseUrl;
-      let model = opts.model ?? selected.model;
-
-      // Grok SuperGrok OAuth: provider row is a marker; real bearer lives in xai_oauth_connections.
-      if (
-        providerName === "xai" &&
-        (selected.type === "oauth" || isXaiOauthMarkerKey(apiKey))
-      ) {
-        const oauth = await resolveWorkspaceXaiOauthCredentials(opts.workspaceId!);
-        if (oauth) {
-          apiKey = oauth.apiKey;
-          baseUrl = oauth.baseUrl || baseUrl;
-          if (!opts.model && oauth.modelHint) {
-            model = selected.model || oauth.modelHint;
-          }
-        }
-      }
-
       return {
-        provider: providerName,
+        provider: providerName === "google" && baseUrl.includes("/openai") ? "openai" : providerName,
         baseUrl,
-        apiKey,
-        model,
-        source: "workspace-provider",
-      };
-    }
-
-    // No active BYOK row — still try workspace Grok OAuth subscription.
-    const oauth = await resolveWorkspaceXaiOauthCredentials(opts.workspaceId!);
-    if (oauth) {
-      return {
-        provider: "xai",
-        baseUrl: oauth.baseUrl,
-        apiKey: oauth.apiKey,
-        model: opts.model ?? oauth.modelHint ?? resolveModel(opts),
+        apiKey: decrypt(selected.apiKeyEncrypted),
+        model: opts.model ?? selected.model,
         source: "workspace-provider",
       };
     }
@@ -221,7 +188,9 @@ function getHeaders(
       "Content-Type": "application/json",
     };
   }
-  // openai, openrouter, google all use Bearer auth.
+  if (provider === "google") {
+    return { "x-goog-api-key": apiKey, "Content-Type": "application/json" };
+  }
   // OpenRouter требует HTTP-Referer + X-Title для атрибуции в дашборде аналитики,
   // иначе провайдер в OpenRouter Analytics показывается как «Unknown».
   const headers: Record<string, string> = {
@@ -272,9 +241,8 @@ function buildRequestBody(
   if (provider === "google") {
     // Google Gemini format (via OpenAI-compatible endpoint or native)
     return {
-      model,
       contents: messages.map((m) => ({
-        role: m.role === "system" ? "user" : m.role,
+        role: m.role === "assistant" ? "model" : "user",
         parts: [{ text: m.content }],
       })),
       generationConfig: {
@@ -297,10 +265,11 @@ function buildRequestBody(
   };
 }
 
-function buildUrl(provider: string, baseUrl: string, stream: boolean): string {
+function buildUrl(provider: string, baseUrl: string, model: string, stream: boolean): string {
+  baseUrl = baseUrl.replace(/\/+$/, "");
   if (provider === "google" && !baseUrl.includes("/openai")) {
     // Native Google Gemini endpoint
-    return `${baseUrl}/models/${env.PLATFORM_AI_MODEL}:generateContent`;
+    return `${baseUrl}/models/${encodeURIComponent(model.replace(/^models\//, ""))}:generateContent`;
   }
   if (provider === "anthropic") {
     return stream
@@ -357,8 +326,9 @@ async function postCompletionRequest(opts: {
   temperature: number;
   maxTokens: number;
   signal: AbortSignal;
+  workspaceProvider: boolean;
 }): Promise<string> {
-  const url = buildUrl(opts.provider, opts.baseUrl, false);
+  const url = buildUrl(opts.provider, opts.baseUrl, opts.model, false);
   const headers = getHeaders(opts.provider, opts.apiKey);
   const body = buildRequestBody(
     opts.provider,
@@ -369,7 +339,8 @@ async function postCompletionRequest(opts: {
     false
   );
 
-  const response = await fetch(url, {
+  const request = opts.workspaceProvider ? fetchPublicProvider : fetch;
+  const response = await request(url, {
     method: "POST",
     headers,
     body: JSON.stringify(body),
@@ -469,6 +440,7 @@ export async function complete(opts: AiCompleteOptions): Promise<string> {
       temperature,
       maxTokens,
       signal: controller.signal,
+      workspaceProvider: source === "workspace-provider",
     });
   } catch (error) {
     if (error instanceof Error && !aiTelemetry.lastError) {
@@ -488,7 +460,7 @@ export async function complete(opts: AiCompleteOptions): Promise<string> {
  */
 export async function streamComplete(opts: AiStreamOptions): Promise<string> {
   const resolved = await resolveProvider(opts);
-  const { provider, baseUrl, apiKey, model } = resolved;
+  const { provider, baseUrl, apiKey, model, source } = resolved;
   const sanitizedApiKey = sanitizeApiKey(apiKey);
   const temperature = opts.temperature ?? 0.7;
   const maxTokens = opts.maxTokens ?? 4_000;
@@ -504,7 +476,7 @@ export async function streamComplete(opts: AiStreamOptions): Promise<string> {
     return text;
   }
 
-  const url = buildUrl(provider, baseUrl, true);
+  const url = buildUrl(provider, baseUrl, model, true);
   const headers = getHeaders(provider, sanitizedApiKey);
   const body = buildRequestBody(
     provider,
@@ -519,7 +491,9 @@ export async function streamComplete(opts: AiStreamOptions): Promise<string> {
   const timeout = setTimeout(() => controller.abort(), 120_000);
 
   try {
-    const response = await fetch(url, {
+    const workspaceProvider = source === "workspace-provider";
+    const request = workspaceProvider ? fetchPublicProvider : fetch;
+    const response = await request(url, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
@@ -538,12 +512,16 @@ export async function streamComplete(opts: AiStreamOptions): Promise<string> {
           trimmedError
         )
       ) {
-        const text = await complete({
-          ...opts,
+        const text = await postCompletionRequest({
           provider,
           baseUrl,
           apiKey: sanitizedApiKey,
           model: "openrouter/auto",
+          messages: opts.messages,
+          temperature,
+          maxTokens,
+          signal: controller.signal,
+          workspaceProvider,
         });
         await opts.onChunk(text);
         return text;

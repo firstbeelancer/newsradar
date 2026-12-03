@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@newsradar/provider-http": "file:../provider-http",
     "bcryptjs": "^3.0.2",
     "bullmq": "^5.51.1",
     "cookie-parser": "^1.4.7",

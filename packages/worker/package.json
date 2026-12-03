@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@newsradar/provider-http": "file:../provider-http",
     "bullmq": "^5.52.0",
     "drizzle-orm": "^0.43.0",
     "ioredis": "^5.6.1",

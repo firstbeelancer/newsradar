@@ -6,7 +6,8 @@ FROM node:22-alpine
 WORKDIR /app
 
 # Copy package files first for layer caching
-COPY packages/api/package.json ./
+COPY packages/api/package.json packages/api/.npmrc ./
+COPY packages/provider-http /provider-http
 RUN npm install
 
 # Force rebuild — must be before COPY so it invalidates the cache layer

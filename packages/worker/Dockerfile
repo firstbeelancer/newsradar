@@ -5,7 +5,8 @@ FROM node:22-alpine
 
 WORKDIR /app
 
-COPY packages/worker/package.json ./
+COPY packages/worker/package.json packages/worker/.npmrc ./
+COPY packages/provider-http /provider-http
 RUN npm install
 
 COPY packages/worker ./

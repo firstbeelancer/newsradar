@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { apiGet, apiPost, apiPut, apiDelete } from '@shared/api/client';
 import { useAuthStore } from '@shared/stores/auth-store';
 import { Card, CardContent } from '@shared/ui/card';
@@ -13,13 +13,6 @@ import {
   DialogTitle,
   DialogFooter,
 } from '@shared/ui/dialog';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@shared/ui/select';
 import { Switch } from '@shared/ui/switch';
 import { Label } from '@shared/ui/label';
 import { Skeleton } from '@shared/ui/skeleton';
@@ -34,10 +27,8 @@ import {
   Globe,
   TestTube2,
   XCircle,
-  X,
   Save,
 } from 'lucide-react';
-import { GrokOauthCard } from './grok-oauth-card';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -60,8 +51,6 @@ interface AIProvider {
 
 interface ProviderFormData {
   name: string;
-  type: ProviderMode;
-  provider: ProviderSlug;
   baseUrl: string;
   apiKey: string;
   model: string;
@@ -72,6 +61,11 @@ interface ProviderFormData {
 interface TestResult {
   success: boolean;
   message?: string;
+}
+
+interface ProviderModel {
+  id: string;
+  label: string;
 }
 
 const PROCESS_OPTIONS = [
@@ -92,19 +86,9 @@ const DEFAULT_BASE_URLS: Record<ProviderSlug, string> = {
   xai: 'https://api.x.ai/v1',
 };
 
-const PROVIDER_LABELS: Record<ProviderSlug, string> = {
-  openai: 'OpenAI',
-  anthropic: 'Anthropic',
-  openrouter: 'OpenRouter',
-  google: 'Google AI',
-  xai: 'xAI / Grok',
-};
-
 const EMPTY_FORM: ProviderFormData = {
   name: '',
-  type: 'byok',
-  provider: 'openrouter',
-  baseUrl: DEFAULT_BASE_URLS.openrouter,
+  baseUrl: '',
   apiKey: '',
   model: '',
   isActive: true,
@@ -123,9 +107,24 @@ export function AIProvidersSettings() {
   const [testingId, setTestingId] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, TestResult>>({});
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState<ProviderModel[] | null>(null);
+  const [modelFilter, setModelFilter] = useState('');
+  const [catalogError, setCatalogError] = useState('');
+  const [loadingModels, setLoadingModels] = useState(false);
+  const catalogRequest = useRef(0);
 
   const { addToast } = useToast();
   const workspaceId = useAuthStore((s) => s.workspace_id);
+  const originalBaseUrl = editingProvider
+    ? editingProvider.baseUrl || DEFAULT_BASE_URLS[editingProvider.provider]
+    : '';
+  const endpointChanged = form.baseUrl.trim() !== originalBaseUrl;
+  const canUseSavedKey = Boolean(editingProvider?.hasKey && !endpointChanged);
+  const canCheckConnection = Boolean(form.baseUrl.trim() && (form.apiKey.trim() || canUseSavedKey));
+  const modelQuery = modelFilter.trim().toLowerCase();
+  const visibleModels = catalog?.filter(({ id, label }) =>
+    id.toLowerCase().includes(modelQuery) || label.toLowerCase().includes(modelQuery),
+  );
 
   // ─── Fetch providers ─────────────────────────────────────────────────────
 
@@ -144,11 +143,11 @@ export function AIProvidersSettings() {
       });
       setProviders(normalized);
     } catch {
-      setProviders([]);
+      addToast({ title: 'Не удалось загрузить подключения', variant: 'danger' });
     } finally {
       setLoading(false);
     }
-  }, [workspaceId]);
+  }, [workspaceId, addToast]);
 
   useEffect(() => {
     fetchProviders();
@@ -166,8 +165,6 @@ export function AIProvidersSettings() {
     setEditingProvider(provider);
     setForm({
       name: provider.name,
-      type: provider.type,
-      provider: provider.provider,
       baseUrl: provider.baseUrl || DEFAULT_BASE_URLS[provider.provider],
       apiKey: '',
       model: provider.model,
@@ -181,26 +178,44 @@ export function AIProvidersSettings() {
     setDialogOpen(false);
     setEditingProvider(null);
     setForm({ ...EMPTY_FORM });
+    clearCatalog();
   };
 
-  // ─── Provider type change ────────────────────────────────────────────────
+  const clearCatalog = () => {
+    catalogRequest.current += 1;
+    setCatalog(null);
+    setModelFilter('');
+    setCatalogError('');
+    setLoadingModels(false);
+  };
 
-  const handleProviderChange = (slug: ProviderSlug) => {
-    setForm((prev) => ({
-      ...prev,
-      provider: slug,
-      baseUrl: DEFAULT_BASE_URLS[slug],
-      name: prev.name || PROVIDER_LABELS[slug],
-    }));
+  const handleLoadModels = async () => {
+    clearCatalog();
+    const request = catalogRequest.current;
+    setLoadingModels(true);
+    try {
+      const { models } = await apiPost<{ models: ProviderModel[] }>('/ai-providers/models', {
+        baseUrl: form.baseUrl.trim(),
+        apiKey: form.apiKey.trim() || undefined,
+        providerId: editingProvider?.id,
+      });
+      if (request === catalogRequest.current) setCatalog(models);
+    } catch (err) {
+      if (request === catalogRequest.current) {
+        setCatalogError(err instanceof Error ? err.message : 'Не удалось загрузить модели');
+      }
+    } finally {
+      if (request === catalogRequest.current) setLoadingModels(false);
+    }
   };
 
   // ─── Save ────────────────────────────────────────────────────────────────
 
   const handleSave = async () => {
-    if (!form.name.trim() || !form.apiKey.trim() || !form.model.trim()) {
+    if (!canCheckConnection || !form.model.trim()) {
       addToast({
         title: 'Заполните обязательные поля',
-        description: 'Название, API-ключ и модель обязательны',
+        description: 'Укажи адрес API, ключ и модель',
         variant: 'warning',
       });
       return;
@@ -209,11 +224,9 @@ export function AIProvidersSettings() {
     setSaving(true);
     try {
       const payload: Record<string, unknown> = {
-        name: form.name.trim(),
-        type: form.type,
-        provider: form.provider,
-        baseUrl: form.baseUrl.trim() || undefined,
-        apiKey: form.apiKey.trim(),
+        name: form.name.trim() || undefined,
+        baseUrl: endpointChanged ? form.baseUrl.trim() : undefined,
+        apiKey: form.apiKey.trim() || undefined,
         model: form.model.trim(),
         isActive: form.isActive,
         assignedTo: form.assignedTo,
@@ -344,18 +357,19 @@ export function AIProvidersSettings() {
             size="sm"
             onClick={async () => {
               try {
-                for (const p of providers) {
+                const connections = providers.filter((p) => p.type !== 'oauth');
+                for (const p of connections) {
                   await apiPut<AIProvider, Partial<AIProvider>>(`/ai-providers/${p.id}`, {
                     assignedTo: p.assignedTo || [],
                     isActive: p.isActive,
                   });
                 }
-                addToast({ title: 'Конфигурация сохранена', description: `Сохранено ${providers.length} провайдеров`, variant: 'success' });
+                addToast({ title: 'Конфигурация сохранена', description: `Сохранено ${connections.length} провайдеров`, variant: 'success' });
               } catch (err) {
                 addToast({ title: 'Ошибка', description: err instanceof Error ? err.message : '', variant: 'danger' });
               }
             }}
-            disabled={providers.length === 0}
+            disabled={!providers.some((provider) => provider.type !== 'oauth')}
           >
             <Save className="h-4 w-4 mr-1" />
             Сохранить всё
@@ -384,8 +398,6 @@ export function AIProvidersSettings() {
           ))}
         </div>
       )}
-
-      {!loading && <GrokOauthCard onConnected={fetchProviders} />}
 
       {!loading && providers.length === 0 && (
         <Card>
@@ -458,6 +470,21 @@ export function AIProvidersSettings() {
           </Card>
 
           {providers.map((provider) => {
+            if (provider.type === 'oauth') {
+              return (
+                <Card key={provider.id}>
+                  <CardContent className="flex items-center justify-between gap-3 p-4">
+                    <div>
+                      <p className="text-sm font-medium">{provider.name}</p>
+                      <p className="text-xs text-muted-foreground">Подключение по подписке отключено</p>
+                    </div>
+                    <Button variant="ghost" size="sm" onClick={() => handleDelete(provider.id)} disabled={deletingId === provider.id} title="Удалить">
+                      <Trash2 className="h-4 w-4 text-danger" />
+                    </Button>
+                  </CardContent>
+                </Card>
+              );
+            }
             const assignedProcesses = provider.assignedTo || [];
             const isUnassigned = assignedProcesses.length === 0;
             const isSoleActive = providers.filter((p) => p.isActive).length === 1 && provider.isActive;
@@ -478,9 +505,6 @@ export function AIProvidersSettings() {
                           <p className="text-sm font-medium truncate">{provider.name}</p>
                           <Badge variant={provider.isActive ? 'success' : 'default'} className="text-[10px] shrink-0">
                             {provider.isActive ? 'Активен' : 'Выключен'}
-                          </Badge>
-                          <Badge variant="default" className="text-[10px] shrink-0">
-                            {PROVIDER_LABELS[provider.provider] || provider.provider}
                           </Badge>
                           {/* Предупреждение о неоднозначности: провайдер активен, но не назначен ни на один процесс,
                               при этом есть другие активные провайдеры. Worker упадёт на env-fallback, и в OpenRouter
@@ -599,61 +623,98 @@ export function AIProvidersSettings() {
 
       {/* Add / Edit Dialog */}
       <Dialog open={dialogOpen} onOpenChange={(open) => { if (!open) closeDialog(); }}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
-          <DialogHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
+        <DialogContent className="max-h-[90dvh] w-[calc(100%_-_2rem)] overflow-y-auto sm:max-w-lg" aria-describedby={undefined}>
+          <DialogHeader className="pr-6">
             <DialogTitle>
               {editingProvider ? 'Редактировать провайдер' : 'Добавить провайдер'}
             </DialogTitle>
-            <Button variant="ghost" size="icon-sm" onClick={closeDialog} aria-label="Закрыть настройки провайдера">
-              <X className="h-4 w-4" />
-            </Button>
           </DialogHeader>
-          <div className="space-y-4 py-2">
+          <form
+            className="space-y-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!saving) void handleSave();
+            }}
+          >
             <div className="space-y-1.5">
-              <Label>Провайдер</Label>
-              <Select value={form.provider} onValueChange={(v) => handleProviderChange(v as ProviderSlug)}>
-                <SelectTrigger><SelectValue placeholder="Выберите провайдер" /></SelectTrigger>
-                <SelectContent>
-                  {(Object.keys(PROVIDER_LABELS) as ProviderSlug[]).map((slug) => (
-                    <SelectItem key={slug} value={slug}>{PROVIDER_LABELS[slug]}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Label htmlFor="provider-url">Адрес API</Label>
+              <Input
+                id="provider-url"
+                type="url"
+                value={form.baseUrl}
+                onChange={(e) => {
+                  clearCatalog();
+                  setForm((prev) => ({ ...prev, baseUrl: e.target.value, apiKey: '' }));
+                }}
+                placeholder="https://openrouter.ai/api/v1"
+                autoComplete="off"
+                maxLength={2048}
+              />
             </div>
             <div className="space-y-1.5">
-              <Label>Тип подключения</Label>
-              <Select value={form.type} onValueChange={(v) => setForm((prev) => ({ ...prev, type: v as ProviderMode }))}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="platform">Платформенный</SelectItem>
-                  <SelectItem value="byok">Свой ключ (BYOK)</SelectItem>
-                </SelectContent>
-              </Select>
+              <Label htmlFor="provider-api-key">API-ключ</Label>
+              <Input
+                id="provider-api-key"
+                type="password"
+                value={form.apiKey}
+                onChange={(e) => {
+                  clearCatalog();
+                  setForm((prev) => ({ ...prev, apiKey: e.target.value }));
+                }}
+                autoComplete="new-password"
+                placeholder={canUseSavedKey ? 'Используется сохранённый ключ' : 'Вставь ключ провайдера'}
+                maxLength={4096}
+              />
+            </div>
+            <div className="space-y-2">
+              <Button type="button" variant="outline" size="sm" onClick={handleLoadModels} disabled={!canCheckConnection || loadingModels || saving}>
+                <TestTube2 className="mr-1.5 h-4 w-4" />
+                {loadingModels ? 'Загружаю модели…' : 'Проверить и загрузить модели'}
+              </Button>
+              {catalogError && <p role="alert" className="text-xs text-danger">{catalogError}</p>}
+              {catalog && (
+                <p role="status" className="text-xs text-muted-foreground">
+                  {catalog.length ? `Получено моделей: ${catalog.length}` : 'Провайдер вернул пустой список. Введи ID модели вручную.'}
+                </p>
+              )}
+              {catalog && catalog.length > 0 && visibleModels && (
+                <div className="space-y-2">
+                  <Input
+                    aria-label="Поиск по списку моделей"
+                    placeholder="Поиск по названию или ID"
+                    value={modelFilter}
+                    onChange={(e) => setModelFilter(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+                  />
+                  <select
+                    aria-label="Выбрать модель из списка"
+                    className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm"
+                    value={visibleModels.some(({ id }) => id === form.model) ? form.model : ''}
+                    disabled={visibleModels.length === 0}
+                    onChange={(e) => setForm((prev) => ({ ...prev, model: e.target.value }))}
+                  >
+                    <option value="" disabled>{visibleModels.length ? 'Выбери модель из списка' : 'По этому запросу моделей нет'}</option>
+                    {visibleModels.map(({ id, label }) => (
+                      <option key={id} value={id}>{label === id ? id : `${label} · ${id}`}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
             <div className="space-y-1.5">
-              <Label>Название</Label>
-              <Input value={form.name} onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))} placeholder="Мой OpenRouter" />
+              <Label htmlFor="provider-model">ID модели</Label>
+              <Input id="provider-model" value={form.model} maxLength={255} onChange={(e) => setForm((prev) => ({ ...prev, model: e.target.value }))} placeholder="Можно ввести вручную" />
             </div>
             <div className="space-y-1.5">
-              <Label>Base URL</Label>
-              <Input value={form.baseUrl} onChange={(e) => setForm((prev) => ({ ...prev, baseUrl: e.target.value }))} placeholder={DEFAULT_BASE_URLS[form.provider]} />
-              <p className="text-xs text-muted-foreground">Оставьте по умолчанию или укажите кастомный URL</p>
-            </div>
-            <div className="space-y-1.5">
-              <Label>API ключ</Label>
-              <Input type="password" value={form.apiKey} onChange={(e) => setForm((prev) => ({ ...prev, apiKey: e.target.value }))} placeholder="sk-..." />
-              <p className="text-xs text-muted-foreground">Ключ хранится в зашифрованном виде</p>
-            </div>
-            <div className="space-y-1.5">
-              <Label>Модель</Label>
-              <Input value={form.model} onChange={(e) => setForm((prev) => ({ ...prev, model: e.target.value }))} placeholder="grok-4.5 / openrouter/auto" />
+              <Label htmlFor="provider-name">Название подключения</Label>
+              <Input id="provider-name" value={form.name} maxLength={100} onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))} placeholder="Необязательно" />
             </div>
             <div className="flex items-center justify-between rounded-lg border p-3">
               <div className="space-y-0.5">
-                <Label>Активен</Label>
+                <Label htmlFor="provider-active">Активен</Label>
                 <p className="text-xs text-muted-foreground">Включить провайдер для использования</p>
               </div>
-              <Switch checked={form.isActive} onCheckedChange={(checked) => setForm((prev) => ({ ...prev, isActive: checked }))} />
+              <Switch id="provider-active" checked={form.isActive} onCheckedChange={(checked) => setForm((prev) => ({ ...prev, isActive: checked }))} />
             </div>
 
             <div className="space-y-2">
@@ -687,14 +748,13 @@ export function AIProvidersSettings() {
                 })}
               </div>
             </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={closeDialog}>Закрыть</Button>
-            <Button variant="ghost" onClick={closeDialog}>Отмена</Button>
-            <Button onClick={handleSave} disabled={saving || !form.name.trim() || !form.apiKey.trim() || !form.model.trim()}>
-              {saving ? 'Сохранение...' : editingProvider ? 'Сохранить' : 'Добавить'}
-            </Button>
-          </DialogFooter>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={closeDialog}>Отмена</Button>
+              <Button type="submit" disabled={saving || !canCheckConnection || !form.model.trim()}>
+                {saving ? 'Сохранение...' : editingProvider ? 'Сохранить' : 'Добавить'}
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

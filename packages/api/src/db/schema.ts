@@ -281,7 +281,7 @@ export const aiProviders = pgTable(
     provider: varchar("provider", { length: 20 }).notNull(), // openai, anthropic, openrouter, google, xai
     baseUrl: text("base_url"),
     apiKeyEncrypted: text("api_key_encrypted"),
-    model: varchar("model", { length: 100 }).default("gpt-4o-mini").notNull(),
+    model: varchar("model", { length: 255 }).default("gpt-4o-mini").notNull(),
     isActive: boolean("is_active").default(true).notNull(),
     assignedTo: jsonb("assigned_to").default("[]").notNull(),
     workspaceId: uuid("workspace_id")
@@ -512,7 +512,7 @@ export const generatedPosts = pgTable(
     templateId: uuid("template_id").references(() => contentTemplates.id, { onDelete: "set null" }),
     articlesSnapshot: jsonb("articles_snapshot").default("[]").notNull(),
     promptSnapshot: text("prompt_snapshot"),
-    modelSnapshot: varchar("model_snapshot", { length: 100 }),
+    modelSnapshot: varchar("model_snapshot", { length: 255 }),
     promptSnapshotJson: jsonb("prompt_snapshot_json").default({}).notNull(),
     modelSnapshotJson: jsonb("model_snapshot_json").default({}).notNull(),
     articleSnapshot: jsonb("article_snapshot").default({}).notNull(),
