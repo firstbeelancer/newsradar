@@ -18,7 +18,7 @@ RUN npm run build
 EXPOSE 3002
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-  CMD wget -qO- http://localhost:3002/health || exit 1
+  CMD wget -qO- "http://127.0.0.1:${MCP_PORT:-3002}/health" || exit 1
 
 # MCP_TRANSPORT=http is set in docker-compose.yml; index.js dispatches to the
 # Streamable HTTP server on MCP_PORT (3002) in that case.

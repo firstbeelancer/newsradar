@@ -146,7 +146,8 @@ services:
     container_name: newsradar-web
     restart: unless-stopped
     labels:
-      - "traefik.docker.network=coolify"
+      # Coolify joins the proxy to the application network named after this resource.
+      - "traefik.docker.network=${COOLIFY_RESOURCE_UUID:-}"
     ports:
       - "80"
     depends_on:
