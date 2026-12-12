@@ -327,6 +327,7 @@ async function postCompletionRequest(opts: {
   maxTokens: number;
   signal: AbortSignal;
   workspaceProvider: boolean;
+  requireFullTranslation: boolean;
 }): Promise<string> {
   const url = buildUrl(opts.provider, opts.baseUrl, opts.model, false);
   const headers = getHeaders(opts.provider, opts.apiKey);
@@ -370,7 +371,16 @@ async function postCompletionRequest(opts: {
     throw new Error(formattedError);
   }
 
-  const data = (await response.json()) as unknown;
+  const data = (await response.json()) as {
+    choices?: Array<{ finish_reason?: string }>;
+    candidates?: Array<{ finishReason?: string }>;
+    stop_reason?: string;
+  };
+  if (opts.requireFullTranslation &&
+      (data.choices?.[0]?.finish_reason === "length" || data.stop_reason === "max_tokens" ||
+       data.candidates?.[0]?.finishReason === "MAX_TOKENS")) {
+    throw new Error("Ответ переводчика оборвался на лимите длины");
+  }
   aiTelemetry.lastError = null;
   aiTelemetry.lastSuccessAt = Date.now();
   return parseNonStreamingResponse(opts.provider, data);
@@ -441,6 +451,7 @@ export async function complete(opts: AiCompleteOptions): Promise<string> {
       maxTokens,
       signal: controller.signal,
       workspaceProvider: source === "workspace-provider",
+      requireFullTranslation: opts.process === "translation",
     });
   } catch (error) {
     if (error instanceof Error && !aiTelemetry.lastError) {
@@ -522,6 +533,7 @@ export async function streamComplete(opts: AiStreamOptions): Promise<string> {
           maxTokens,
           signal: controller.signal,
           workspaceProvider,
+          requireFullTranslation: opts.process === "translation",
         });
         await opts.onChunk(text);
         return text;

@@ -15,6 +15,7 @@ import {
   translateArticle,
 } from "../lib/translator.js";
 import { fetchArticleText } from "../lib/article-extractor.js";
+import { isLinkLabel } from "../lib/text-cleaner.js";
 import { setAiTelemetryError } from "../lib/ai-client.js";
 import { ingestAnalysisQueue } from "../connection/redis.js";
 import type { Job } from "bullmq";
@@ -81,10 +82,14 @@ export async function processTranslate(
   if (!article.needsTranslation) return { translated: false, originalLanguage: article.language };
   const retry = force || !!article.translationError || !!article.translationAttempts;
   const sourceTitle = article.originalTitle || article.title;
-  const sourceDescription = article.originalDescription ?? (retry && article.originalTitle ? "" : article.description);
+  const rawDescription = article.originalDescription ?? (retry && article.originalTitle ? "" : article.description);
+  const linkLabel = isLinkLabel(rawDescription);
+  const sourceDescription = linkLabel ? "" : rawDescription;
   let sourceContent = retry && article.language === "ru" && article.originalTitle
     ? "" : article.content || "";
-  if (retry && !sourceDescription && !sourceContent && !article.link.startsWith("https://news.google.com/")) {
+  const contentLabel = isLinkLabel(sourceContent);
+  if (contentLabel) sourceContent = "";
+  if ((retry || linkLabel || contentLabel) && !sourceDescription && !sourceContent && !article.link.startsWith("https://news.google.com/")) {
     sourceContent = await fetchArticleText(article.link);
   }
   const titleLang = detectLanguage(sourceTitle);
@@ -99,7 +104,7 @@ export async function processTranslate(
   // Skip only when both visible fields are already Russian. Stored language
   // metadata is not trusted here because older pipeline versions marked some
   // untranslated rows as language=ru.
-  if (!force && titleLang === "ru" && bodyLang === "ru") {
+  if (!force && !linkLabel && !contentLabel && titleLang === "ru" && bodyLang === "ru") {
     await db
       .update(articles)
       .set({
@@ -125,7 +130,7 @@ export async function processTranslate(
 
   // Save original fields before translation
   const originalTitle = article.originalTitle ?? article.title;
-  const originalDescription = sourceDescription || null;
+  const originalDescription = rawDescription || null;
 
   // Translate to Russian
   logger.info({ articleId, from: detectedLang }, "Translating article to Russian");
@@ -136,7 +141,8 @@ export async function processTranslate(
       sourceTitle,
       sourceDescription ?? undefined,
       sourceContent ?? undefined,
-      article.workspaceId
+      article.workspaceId,
+      article.link
     );
 
     if (translated.degraded) throw new Error(translated.degradedReason || "Неполный перевод");

@@ -4,6 +4,7 @@ import { parseWebHtml } from "./web-parser.js";
 import { collectNews, listingUrl, parseNewsSearch, searchUrl } from "./news-source.js";
 import { safeFetchText } from "./safe-fetch.js";
 import { extractFullArticle } from "./article-extractor.js";
+import { releaseHeadline } from "./text-cleaner.js";
 
 vi.mock("./safe-fetch.js", () => ({ safeFetchText: vi.fn() }));
 const fetchText = vi.mocked(safeFetchText);
@@ -13,6 +14,17 @@ const news = (host: string) => '<item><title>Research &#x2014; today - Journal</
 beforeEach(() => fetchText.mockReset());
 
 describe("public news collection", () => {
+  it("recognizes only release tags matching the original GitHub title", () => {
+    const url = "https://github.com/modelcontextprotocol/inspector/releases/tag/1.0.9";
+    expect(releaseHeadline("1.0.9", url)).toBe("Новая версия MCP Inspector · 1.0.9");
+    expect(releaseHeadline("1.0.9", url.replace("github.com", "example.com"))).toBeNull();
+    expect(releaseHeadline("1.0.8", url)).toBeNull();
+  });
+
+  it("omits archive indexes returned by the search fallback", () => {
+    expect(parseNewsSearch(news("example.org").replace("Research &#x2014; today", "Retailer Archives"), base)).toEqual([]);
+  });
+
   it("parses Telegram messages with extra classes and nested divs", () => {
     const message = '<div data-post="test/12" class="tgme_widget_message text_not_supported_wrap user-color-12 js-widget_message"><div><div></div></div><div class="tgme_widget_message_text js-message_text">Заголовок<br/>Анонс &amp; ссылки</div><time datetime="2026-12-10T08:00:00+00:00"></time></div>';
     const { items } = parseTelegramHtml(message + message + message.replace("test/12", "other/12"), "test");

@@ -58,7 +58,7 @@ export function parseNewsSearch(xml: string, original: string): RssItem[] {
     };
     const byline = " - " + $(el).find("source").text().trim();
     if (item.title.endsWith(byline)) item.title = item.title.slice(0, -byline.length);
-    if (!item.title || /^(browse articles|latest news|home|all articles)$/i.test(item.title)) continue;
+    if (!item.title || /^(browse articles|latest news|home|all articles|.+ archives)$/i.test(item.title)) continue;
     // The RSS description is a duplicate link, never the article body.
     items.push(item);
   }

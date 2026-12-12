@@ -8,7 +8,7 @@
  * ------------------------------------------------------------------
  */
 
-import { cleanArticleText, stripEditorialTitlePrefix } from "./text-cleaner.js";
+import { cleanArticleText, releaseHeadline, renderPackageBulletin, stripEditorialTitlePrefix } from "./text-cleaner.js";
 import { setTimeout as wait } from "node:timers/promises";
 
 // The feed and manual translation workers share a single outbound IP.
@@ -94,7 +94,7 @@ export function detectLanguage(text: string): string {
 function splitSentences(text: string): string[] {
   return text
     .replace(/\s+/g, " ")
-    .split(/(?<=[.!?。！？])\s+/u)
+    .split(/(?<=[.!?])\s+|(?<=[。！？])\s*/u)
     .map((sentence) => sentence.trim())
     .filter((sentence) => sentence.length > 0);
 }
@@ -207,6 +207,11 @@ export function splitForTranslation(text: string, maxChars = GTX_CHUNK_CHARS): s
 
   if (current) chunks.push(current);
   return chunks;
+}
+
+// Chinese/Japanese characters can expand to several Russian words each.
+export function translationChunkSize(language: string): number {
+  return ["zh", "ja", "ko"].includes(language) ? 1_200 : 4_000;
 }
 
 async function translateChunkViaGoogleGtx(
@@ -415,9 +420,10 @@ export async function translateToRussian(
   }
 
   // Manual translations must include every chunk, including text beyond 8k.
-  if (text.length > 4_000) {
+  const maxChars = translationChunkSize(detectedLang);
+  if (text.length > maxChars) {
     const parts: string[] = [];
-    for (const chunk of splitForTranslation(text, 4_000)) {
+    for (const chunk of splitForTranslation(text, maxChars)) {
       parts.push(await translateToRussian(chunk, detectedLang, workspaceId));
     }
     return parts.join("\n\n");
@@ -479,7 +485,8 @@ export async function translateArticle(
   title: string,
   description?: string,
   content?: string,
-  workspaceId?: string
+  workspaceId?: string,
+  link = ""
 ): Promise<{
   title: string;
   description: string;
@@ -490,15 +497,18 @@ export async function translateArticle(
   degraded: boolean;
   degradedReason?: string;
 }> {
-  const normalizedTitle = stripEditorialTitlePrefix(cleanArticleText(title));
+  const release = releaseHeadline(title, link);
+  const normalizedTitle = release || stripEditorialTitlePrefix(cleanArticleText(title));
   const normalizedDescription = cleanArticleText(description ?? "");
   const normalizedContent = cleanArticleText(content ?? "");
-  const sourceBody =
+  const originalBody =
     normalizedContent.length > normalizedDescription.length + 80
       ? normalizedContent
       : normalizedDescription || normalizedContent;
-  const titleLang = detectLanguage(normalizedTitle);
-  const bodyLang = sourceBody ? detectLanguage(sourceBody) : "ru";
+  const bulletin = renderPackageBulletin(originalBody, link);
+  const sourceBody = bulletin || originalBody;
+  const titleLang = release ? "ru" : detectLanguage(normalizedTitle);
+  const bodyLang = bulletin || !sourceBody ? "ru" : detectLanguage(sourceBody);
 
   if (titleLang === "ru" && bodyLang === "ru") {
     const aiSummary = await summarizeToRussian(sourceBody, normalizedTitle, workspaceId);
@@ -512,7 +522,7 @@ export async function translateArticle(
     return {
       title: normalizedTitle,
       description: safeSummary,
-      content: normalizedContent,
+      content: bulletin || normalizedContent,
       aiSummary: safeSummary,
       language: "ru",
       degraded: false,
@@ -551,7 +561,7 @@ export async function translateArticle(
   // A headline is the one thing the feed cannot do without. If even the fallback
   // provider could not produce Russian, ensureRussianHeadline still yields a
   // readable "Новость: <name>" rather than leaking the foreign original.
-  const safeTranslatedTitle = ensureRussianHeadline(translatedTitle, normalizedTitle);
+  const safeTranslatedTitle = release || ensureRussianHeadline(translatedTitle, normalizedTitle);
   if (!translatedTitle && titleLang !== "ru") {
     degradedReasons.push("title fallback applied");
   }

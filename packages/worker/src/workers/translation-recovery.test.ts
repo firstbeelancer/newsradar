@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 
 const state = vi.hoisted(() => ({
-  select: vi.fn(), saved: [] as Record<string, unknown>[], queue: vi.fn(), translate: vi.fn(), load: vi.fn(), complete: vi.fn()
+  select: vi.fn(), saved: [] as Record<string, unknown>[], queue: vi.fn(), translate: vi.fn(), load: vi.fn(), fetchPreview: vi.fn(), complete: vi.fn()
 }));
 vi.mock("../db/index.js", () => {
   const db = {
@@ -13,7 +13,7 @@ vi.mock("../db/index.js", () => {
 });
 vi.mock("../connection/redis.js", () => ({ ingestAnalysisQueue: { add: state.queue } }));
 vi.mock("../lib/ai-client.js", () => ({ setAiTelemetryError: vi.fn(), complete: state.complete }));
-vi.mock("../lib/article-extractor.js", () => ({ fetchFullArticle: state.load, fetchArticleText: vi.fn() }));
+vi.mock("../lib/article-extractor.js", () => ({ fetchFullArticle: state.load, fetchArticleText: state.fetchPreview }));
 vi.mock("../lib/translator.js", async (original) => ({
   ...await original<typeof import("../lib/translator.js")>(), translateArticle: state.translate,
 }));
@@ -49,8 +49,28 @@ describe("translation recovery", () => {
       title: "Новость: Original headline", description: "Короткая новость", translationError: "429" }]);
     state.translate.mockResolvedValue({ title: "Перевод", description: "Описание", content: "Текст", degraded: false });
     await processTranslate(job, log);
-    expect(state.translate).toHaveBeenCalledWith(article.title, article.description, "", "w");
+    expect(state.translate).toHaveBeenCalledWith(article.title, article.description, "", "w", article.link);
     expect(state.saved[0]).toMatchObject({ translationError: null, title: "Перевод", needsTranslation: false });
+  });
+
+  it.each(["点击查看原文>", "Comments"])("loads the original for the RSS link label %s", async (label) => {
+    state.select.mockResolvedValue([{ ...article, description: label, content: label }]);
+    state.fetchPreview.mockResolvedValue("Real article text");
+    state.translate.mockResolvedValue({ title: "Заголовок", description: "Анонс", content: "Текст", degraded: false });
+    await processTranslate(job, log);
+    expect(state.fetchPreview).toHaveBeenCalledWith(article.link);
+    expect(state.translate).toHaveBeenCalledWith(article.title, "", "Real article text", "w", article.link);
+    expect(state.saved[0]).toMatchObject({ originalDescription: label, needsTranslation: false });
+  });
+
+  it("keeps a GitHub release number and translates the release notes only", async () => {
+    const { translateArticle } = await vi.importActual<typeof import("../lib/translator.js")>("../lib/translator.js");
+    state.complete.mockResolvedValue("Добавлена поддержка настройки времени ожидания.");
+    const result = await translateArticle("v2.1.346", "", "Added support for a timeout.", "w",
+      "https://github.com/anthropics/claude-code/releases/tag/v2.1.346");
+    expect(result).toMatchObject({ title: "Новая версия Claude Code · v2.1.346", degraded: false });
+    expect(result.content).toContain("времени ожидания");
+    expect(state.complete.mock.calls.filter(([request]) => request.process === "translation")).toHaveLength(1);
   });
 
   it("updates the manual job and history on retries, without marking missing text complete", async () => {

@@ -68,3 +68,34 @@ export function cleanArticleText(text: string): string {
 
   return meaningfulLines.join(" ").replace(/\s+/g, " ").trim();
 }
+
+/** Link labels from InfoQ and Lobsters are not article summaries. */
+export function isLinkLabel(text?: string | null): boolean {
+  return /^(?:点击查看原文|查看原文|comments?|read more|continue reading|view original|читать далее|читать полностью|подробнее)[\s.>»›→…]*$/iu.test(text?.trim() || "");
+}
+
+/** A version tag is an identifier. Give it context from the release URL. */
+export function releaseHeadline(title: string, url: string): string | null {
+  if (!/^v?\d+(?:\.\d+){1,3}(?:[-+][a-z\d.\-]+)?$/i.test(title)) return null;
+  const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/releases\/tag\/([^/?#]+)(?:[?#].*)?$/i.exec(url);
+  if (!match || match[3] !== title) return null;
+  const names: Record<string, string> = {
+    "modelcontextprotocol/inspector": "MCP Inspector",
+    "anthropics/claude-code": "Claude Code",
+    "microsoft/playwright": "Playwright",
+    "ollama/ollama": "Ollama",
+  };
+  const project = names[(match[1] + "/" + match[2]).toLowerCase()] || match[2];
+  return `Новая версия ${project} · ${title}`;
+}
+
+/** LWN advisories have a fixed introduction followed by literal package names.
+ * Don't let a model localize identifiers or reject the result for low Cyrillic density. */
+export function renderPackageBulletin(text: string, url: string): string | null {
+  const prefix = "Security updates have been issued by ";
+  if (!/^https:\/\/lwn\.net\/Articles\/\d+\/?$/.test(url) || !text.startsWith(prefix)) return null;
+  const groups = text.slice(prefix.length).replace(/\.$/, "").split(/(?<=\)), (?:and )?/);
+  if (!groups.every(group => /^[\w .+-]+ \([^()]+\)$/.test(group))) return null;
+  return "Обновления безопасности выпустили " + groups.map(group =>
+    group.replace(/,? and /g, " и ")).join(", ") + ".";
+}

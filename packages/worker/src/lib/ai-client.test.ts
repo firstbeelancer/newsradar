@@ -4,6 +4,16 @@ import { complete } from "./ai-client.js";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("AI completion endpoint", () => {
+  it("rejects a translation stopped at the output limit, even if the text looks Russian", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({
+      choices: [{ message: { content: "Первая часть перевода" }, finish_reason: "length" }],
+    }));
+    await expect(complete({
+      provider: "openai", apiKey: "test-key", process: "translation",
+      model: "test", messages: [{ role: "user", content: "Test" }],
+    })).rejects.toThrow("лимите длины");
+  });
+
   it("uses CoArena's versioned chat endpoint with a previously configured short base URL", async () => {
     const request = vi.fn(async () => Response.json({ choices: [{ message: { content: "Test answer" } }] }));
     vi.stubGlobal("fetch", request);

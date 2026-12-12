@@ -4,8 +4,8 @@ import type { Logger } from "pino";
 import { db } from "../db/index.js";
 import { articleFullTranslations, articles, operationLogs } from "../db/schema.js";
 import { fetchFullArticle } from "../lib/article-extractor.js";
-import { detectLanguage, splitForTranslation, translateToRussian } from "../lib/translator.js";
-import { cleanArticleText, stripEditorialTitlePrefix } from "../lib/text-cleaner.js";
+import { detectLanguage, splitForTranslation, translateToRussian, translationChunkSize } from "../lib/translator.js";
+import { cleanArticleText, releaseHeadline, stripEditorialTitlePrefix } from "../lib/text-cleaner.js";
 import { parseTelegramChannel } from "../lib/telegram-parser.js";
 
 export interface FullTranslateJob {
@@ -59,9 +59,9 @@ export async function processFullTranslate(job: Job<FullTranslateJob>, logger: L
     const sourceBody = await originalBody(article.link);
     if (sourceBody.trim() === sourceTitle.trim()) throw new Error("Источник отдал только заголовок");
     const detectedLang = detectLanguage(sourceBody);
-    const chunks = splitForTranslation(sourceBody, 4_000);
+    const chunks = splitForTranslation(sourceBody, translationChunkSize(detectedLang));
     await progress("Перевожу заголовок");
-    const title = await translateToRussian(sourceTitle, "auto", workspaceId);
+    const title = releaseHeadline(sourceTitle, article.link) ?? await translateToRussian(sourceTitle, "auto", workspaceId);
     const translated: string[] = [];
     for (const [index, part] of chunks.entries()) {
       await progress(`Перевожу часть ${index + 1} из ${chunks.length}`);

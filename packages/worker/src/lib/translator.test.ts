@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { renderPackageBulletin } from "./text-cleaner.js";
 import {
   ensureRussianBody,
   ensureRussianHeadline,
@@ -7,6 +8,7 @@ import {
   resolveRussianBody,
   sanitizeTranslationOutput,
   splitForTranslation,
+  translationChunkSize,
 } from "./translator.js";
 
 describe("translation output quality", () => {
@@ -67,6 +69,23 @@ describe("translation output quality", () => {
 
 
 describe("translation resilience", () => {
+  it("keeps East Asian sentences together even when the publisher omits spaces", () => {
+    const sentence = "企业级自研平台如何从零到一？";
+    const text = sentence.repeat(220);
+    const pieces = splitForTranslation(text, translationChunkSize("zh"));
+    expect(pieces.length).toBeGreaterThan(2);
+    expect(pieces.every(piece => piece.length <= 1200 && piece.endsWith("？"))).toBe(true);
+    expect(pieces.join("").replaceAll(" ", "")).toBe(text);
+  });
+
+  it("renders package identifiers literally only for structured LWN bulletins", () => {
+    const url = "https://lwn.net/Articles/123/";
+    const source = "Security updates have been issued by Debian (glibc, cups, and xrdp), and Fedora (389-ds-base).";
+    expect(renderPackageBulletin(source, url)).toBe("Обновления безопасности выпустили Debian (glibc, cups и xrdp), Fedora (389-ds-base).");
+    expect(renderPackageBulletin(source + " More prose.", url)).toBeNull();
+    expect(renderPackageBulletin(source, "https://example.com/")).toBeNull();
+  });
+
   it("accepts a Russian body dominated by version numbers and latin product names", () => {
     // Digits and punctuation used to be counted as "non-Russian" characters,
     // so this valid translation failed the check and looped forever.
