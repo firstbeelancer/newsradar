@@ -96,6 +96,28 @@ function buildCyrillicWordPattern(word: string): string {
   return `(?:кибер)?${escapeRegex(stem)}[\\u0400-\\u04FF]{0,5}`;
 }
 
+// Keep aliases directional: one configured tag contributes at most once.
+// Do not treat generic "BSD", "access" or the substring "pam" as topic signals.
+function topicPattern(tag: string): string | undefined {
+  switch (tag) {
+    case "проксмокс":
+    case "proxmox":
+      return "proxmox|проксмокс(?:а|е|ом)?";
+    case "pam":
+      return "pam|smartpam|privileged[\\s-]+access[\\s-]+management|управлен[а-яё]{1,3} привилегированн[а-яё]{1,3} доступ[а-яё]{0,3}";
+    case "виртуализация":
+    case "virtualization":
+    case "virtualisation":
+      return "виртуализаци[а-яё]{1,3}|virtuali[sz]ation|bhyve(?:mgr)?";
+    case "bsd виртуализация":
+    case "bsd-виртуализация":
+    case "виртуализация bsd":
+    case "bsd virtualization":
+      return "bhyve(?:mgr)?|(?:free|net|open)?bsd[\\s-]+(?:виртуализаци[а-яё]{1,3}|virtuali[sz]ation)|(?:виртуализаци[а-яё]{1,3}|virtuali[sz]ation)[\\s-]+(?:(?:на|в|on|in)[\\s-]+)?(?:free|net|open)?bsd";
+  }
+  return undefined;
+}
+
 /**
  * Build the matcher for one agent tag.
  *
@@ -110,6 +132,9 @@ function buildCyrillicWordPattern(word: string): string {
  */
 export function buildKeywordRegex(keyword: string): RegExp {
   const lower = keyword.toLowerCase().trim();
+
+  const topic = topicPattern(lower);
+  if (topic) return new RegExp(`(?<![\\p{L}\\p{N}])(?:${topic})(?![\\p{L}\\p{N}])`, "gu");
 
   if (lower === "zero-day" || lower === "zero day" || lower === "0-day") {
     return new RegExp(`(?<![\\p{L}\\p{N}])(?:zero|0)[\\s-]+day(?![\\p{L}\\p{N}])`, "gu");

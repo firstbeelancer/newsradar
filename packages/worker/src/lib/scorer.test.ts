@@ -11,6 +11,31 @@ import {
 } from "./scorer.js";
 
 describe("analyzeKeywordMatch", () => {
+  it.each([
+    ["виртуализация", "Server virtualisation and virtualization"],
+    ["Virtualization", "Новости виртуализации"],
+    ["Proxmox", "Кластер Проксмокса"],
+    ["PAM", "Avanpost SmartPAM"],
+    ["PAM", "Privileged Access Management"],
+    ["PAM", "Управление привилегированным доступом"],
+    ["BSD-виртуализация", "Поддержка виртуализации в FreeBSD"],
+    ["BSD-виртуализация", "bhyvemgr release"],
+  ])("matches tag %s against %s only once", (tag, text) => {
+    const result = analyzeKeywordMatch("", text, "", [tag], null, text);
+    expect(result.matchedKeywords).toEqual([tag.toLowerCase()]);
+  });
+
+  it("keeps unrelated words, unqualified BSD and cross-field phrases out", () => {
+    expect(analyzeKeywordMatch("FreeBSD documentation", "spam, Pampers, PAMELA, proxmoxlike", "",
+      ["pam", "proxmox", "BSD-виртуализация"]).matchedKeywords).toEqual([]);
+    expect(analyzeKeywordMatch("Proxmox", "VE", "", ["Proxmox VE"]).matchedKeywords).toEqual([]);
+  });
+
+  it("matches body text beyond the AI prompt and ignores stale cached tags", () => {
+    expect(analyzeKeywordMatch("", "", "x ".repeat(2200) + "PAM", ["pam", "linux"], null, null,
+      ["proxmox"]).matchedKeywords).toEqual(["pam"]);
+  });
+
   it("does not match short tags inside unrelated words", () => {
     const result = analyzeKeywordMatch(
       "HSE готовит руководство по использованию роботов совместно с людьми",

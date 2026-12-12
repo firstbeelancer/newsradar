@@ -162,6 +162,8 @@ router.get("/search", authMiddleware, async (req, res, next) => {
     if (!q) throw new AppError(400, "q (search query) required", "VALIDATION_ERROR");
 
     const result = await searchArticles(workspaceId, q, {
+      onlyMatchedTags: req.query.onlyMatchedTags === "true",
+      includeFiltered: req.query.includeFiltered === "true",
       limit,
       cursor: cursor ?? null,
       agentId,

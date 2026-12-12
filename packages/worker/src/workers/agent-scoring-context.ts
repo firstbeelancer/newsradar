@@ -16,7 +16,7 @@ export interface AgentScoringContext {
   keywords: string[];
 }
 
-function getConfiguredTags(config: Record<string, unknown>): string[] {
+export function getConfiguredTags(config: Record<string, unknown>): string[] {
   if (Array.isArray(config.tags)) {
     return config.tags.filter((tag): tag is string => typeof tag === "string");
   }
@@ -41,7 +41,7 @@ export function buildAgentScoringContext(agent: AgentScoringContextInput): Agent
   const tagFilterMode: TagFilterMode = config.tagFilterMode === "strict" ? "strict" : "score";
   const keywords = tags.length > 0
     ? normalizeKeywords(tags)
-    : normalizeKeywords(extractKeywords(`${agent.name} ${agent.description ?? ""}`));
+    : tagFilterMode === "strict" ? [] : normalizeKeywords(extractKeywords(`${agent.name} ${agent.description ?? ""}`));
 
   return { topic, tone, targetAudience, tagFilterMode, keywords };
 }

@@ -11,6 +11,9 @@
 import { db } from "../db/index.js";
 import { sources, articles, agents, agentSources } from "../db/schema.js";
 import { eq, and, sql } from "drizzle-orm";
+import { getConfiguredTags } from "./agent-scoring-context.js";
+import { normalizeKeywords } from "../lib/keywords.js";
+import { buildKeywordRegex } from "../lib/russian-stem.js";
 import { collectNews } from "../lib/news-source.js";
 import { parseTelegramChannel } from "../lib/telegram-parser.js";
 import { checkRawDedup } from "../lib/dedup.js";
@@ -30,6 +33,7 @@ export interface FetchSourceJob {
 export interface AgentRef {
   agentId: string;
   workspaceId: string;
+  tagPatterns: Map<string, RegExp>;
 }
 
 /**
@@ -42,17 +46,23 @@ export interface AgentRef {
  * weight matrix were never applied to that source at all.
  */
 async function resolveAgentsForSource(sourceId: string): Promise<AgentRef[]> {
-  return db
+  const rows = await db
     .select({
       agentId: agentSources.agentId,
       workspaceId: agents.workspaceId,
+      config: agents.config,
     })
     .from(agentSources)
     .innerJoin(agents, eq(agentSources.agentId, agents.id))
     .where(eq(agentSources.sourceId, sourceId));
+  return rows.map(({ config, ...ref }) => {
+    const tags = normalizeKeywords(getConfiguredTags((config ?? {}) as Record<string, unknown>));
+    return { ...ref, tagPatterns: new Map(tags.map(tag => [tag, buildKeywordRegex(tag)])) };
+  });
 }
 
 interface IngestItemInput {
+  categories?: string[];
   title: string;
   description: string;
   content: string;
@@ -74,6 +84,9 @@ async function ingestItemForAgents(
   let inserted = 0;
   let duplicates = 0;
 
+  // Translation retains the original title/description but overwrites content.
+  // Capture only matched tags, not a second copy of the article or external queries.
+  const sourceFields = [item.content, ...(item.categories ?? [])].map(s => s.toLowerCase());
   for (const agentRef of agentRefs) {
     const { isDuplicate, hash } = await checkRawDedup(
       item.link,
@@ -88,10 +101,16 @@ async function ingestItemForAgents(
       continue;
     }
 
+    const sourceMatchedKeywords: string[] = [];
+    for (const [tag, pattern] of agentRef.tagPatterns) {
+      pattern.lastIndex = 0;
+      if (sourceFields.some(field => pattern.test(field))) sourceMatchedKeywords.push(tag);
+    }
     const [article] = await db
       .insert(articles)
       .values({
         title: item.title,
+        scoreDetail: { sourceMatchedKeywords },
         description: item.description,
         content: item.content,
         link: item.link,
@@ -257,6 +276,7 @@ export async function processFetchSource(
           {
             title: item.title,
             description: articleDescription,
+            categories: item.categories,
             content: articleContent,
             link: item.link,
             guid: item.guid ?? null,

@@ -29,6 +29,8 @@ router.get("/articles", authWithMcpScope("news:read"), async (req, res, next) =>
     const sourceId = req.query.sourceId as string | undefined;
     const isFavorite = req.query.isFavorite === "true" ? true : req.query.isFavorite === "false" ? false : undefined;
     const result = await searchArticles(workspaceId, q, {
+      onlyMatchedTags: req.query.onlyMatchedTags === "true",
+      includeFiltered: req.query.includeFiltered === "true",
       limit,
       cursor: cursor ?? null,
       agentId,

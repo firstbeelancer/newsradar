@@ -296,31 +296,30 @@ export function analyzeKeywordMatch(
   content: string,
   keywords: string[],
   originalTitle?: string | null,
-  originalDescription?: string | null
+  originalDescription?: string | null,
+  sourceMatchedKeywords: string[] = []
 ): KeywordMatchStats {
   const normalizedKeywords = normalizeKeywords(keywords);
   if (!normalizedKeywords.length) {
     return { score: 50, matchedCount: 0, totalKeywords: 0, matchedKeywords: [] };
   }
 
-  const titleText = `${title} ${originalTitle ?? ""}`.toLowerCase();
-  const originalBody = cleanArticleText(originalDescription ?? "");
-  const text = `${titleText} ${buildScoringBody(description, content)} ${originalBody}`.toLowerCase();
+  // Match each field independently; a phrase must not span a title and its translation.
+  const titles = [title, originalTitle ?? ""].map(field => field.toLowerCase());
+  const bodies = [description, content, originalDescription ?? ""]
+    .filter(Boolean).map(field => cleanArticleText(field).toLowerCase());
+  const sourceHits = new Set(sourceMatchedKeywords);
   let matchedCount = 0;
   let hasTitleHit = false;
   const matchedKeywords: string[] = [];
 
   for (const lowerKeyword of normalizedKeywords) {
     const regex = buildKeywordRegex(lowerKeyword);
-    if (regex.test(text)) {
+    const titleHit = titles.some(field => regex.test(field));
+    if (titleHit || sourceHits.has(lowerKeyword) || bodies.some(field => regex.test(field))) {
       matchedCount++;
       matchedKeywords.push(lowerKeyword);
-      if (!hasTitleHit) {
-        regex.lastIndex = 0;
-        if (regex.test(titleText)) {
-          hasTitleHit = true;
-        }
-      }
+      hasTitleHit ||= titleHit;
     }
   }
 
@@ -708,6 +707,7 @@ export async function scoreArticle(
     targetAudience?: string;
     tagFilterMode?: "score" | "strict";
     keywords?: string[];
+    sourceMatchedKeywords?: string[];
     weights?: AIWeights;
     logger?: Logger;
   }
@@ -750,7 +750,8 @@ export async function scoreArticle(
     article.content ?? "",
     keywords,
     article.originalTitle,
-    article.originalDescription
+    article.originalDescription,
+    options.sourceMatchedKeywords
   );
   const keywordScore = keywordStats.score;
   const freshnessScore = scoreFreshness(article.publishedAt);

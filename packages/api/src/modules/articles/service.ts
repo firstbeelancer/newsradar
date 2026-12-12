@@ -58,16 +58,20 @@ function buildArticleConditions(filters: ArticleFilters): SQL[] {
       sql`EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(${articles.scoreDetail}->'triggeredChips', '[]'::jsonb)) elem WHERE elem->>'key' = ${filters.chip})`
     );
   }
-  if (filters.onlyMatchedTags) {
-    conditions.push(sql`COALESCE((${articles.scoreDetail}->>'keywordMatches')::int, 0) > 0`);
-  }
-  // When an agent uses strict tag filtering, hide scored articles that had no tag
-  // matches (is_relevant = false) unless the caller explicitly asks for them or
-  // is browsing favorites.
+  const hasMatches = sql`COALESCE(${articles.scoreDetail}->>'keywordMatches', '') ~ '^[1-9][0-9]*$'`;
+  if (filters.onlyMatchedTags) conditions.push(hasMatches);
+  // Strict means positive evidence, never a pending NULL or an AI-only verdict.
+  // Legacy agents may store a delimited string; an empty tag set imposes no gate.
   if (!filters.includeFiltered && filters.isFavorite !== true) {
-    conditions.push(
-      sql`(${articles.isRelevant} IS NOT FALSE OR COALESCE(${agents.config}->>'tagFilterMode', 'score') != 'strict')`
-    );
+    conditions.push(sql`(
+      COALESCE(${agents.config}->>'tagFilterMode', 'score') <> 'strict'
+      OR CASE jsonb_typeof(${agents.config}->'tags')
+        WHEN 'array' THEN jsonb_array_length(${agents.config}->'tags') = 0
+        WHEN 'string' THEN btrim(${agents.config}->>'tags') = ''
+        ELSE true
+      END
+      OR (${articles.isRelevant} IS TRUE AND ${hasMatches})
+    )`);
   }
   if (filters.dateFrom) {
     const fromDate = new Date(filters.dateFrom);
@@ -82,14 +86,13 @@ function buildArticleConditions(filters: ArticleFilters): SQL[] {
     }
   }
   if (filters.search) {
-    const tsQuery = filters.search
-      .trim()
-      .split(/\s+/)
-      .map((w) => w + ":*")
-      .join(" & ");
-    conditions.push(
-      sql`to_tsvector('russian', ${articles.title} || ' ' || COALESCE(${articles.description}, '')) @@ to_tsquery('russian', ${tsQuery})`
-    );
+    // Keep short acronyms exact (PAM != Pampers), and never pass raw tsquery operators.
+    const words = filters.search.match(/[\p{L}\p{N}]+/gu) ?? [];
+    const tsQuery = words.map(word => word.length <= 3 ? word : word + ":*").join(" & ");
+    conditions.push(sql`to_tsvector('russian', concat_ws(' ',
+      ${articles.title}, ${articles.description}, ${articles.originalTitle}, ${articles.originalDescription},
+      ${articles.scoreDetail}->>'matchedKeywords', left(${articles.content}, 100000)
+    )) @@ to_tsquery('russian', ${tsQuery})`);
   }
 
   return conditions;
@@ -277,98 +280,19 @@ export async function listArticleSelectionIds(filters: ArticleFilters & { maxIds
 export async function searchArticles(
   workspaceId: string,
   queryText: string,
-  params: { limit: number; cursor?: string | null; agentId?: string; sourceId?: string; isFavorite?: boolean }
+  params: Pick<ArticleFilters, "limit" | "cursor" | "agentId" | "sourceId" | "isFavorite" | "includeFiltered" | "onlyMatchedTags">
 ): Promise<PaginatedResult<Article>> {
   if (!queryText || queryText.trim().length < 2) {
     throw new AppError(400, "Search query must be at least 2 characters", "VALIDATION_ERROR");
   }
 
-  const tsQuery = queryText
-    .trim()
-    .split(/\s+/)
-    .map((w) => w + ":*")
-    .join(" & ");
-
-  const conditions = [
-    eq(articles.workspaceId, workspaceId),
-    ne(articles.status, "deduped"),
-    sql`to_tsvector('russian', ${articles.title} || ' ' || COALESCE(${articles.description}, '')) @@ to_tsquery('russian', ${tsQuery})`,
-  ];
-  if (params.agentId) {
-    conditions.push(eq(articles.agentId, params.agentId));
-  }
-  if (params.sourceId) {
-    conditions.push(eq(articles.sourceId, params.sourceId));
-  }
-  if (params.isFavorite !== undefined) {
-    conditions.push(eq(articles.isFavorite, params.isFavorite));
-  }
-
-  let query = db
-    .select({
-      articles: articles,
-      sourceName: sources.name,
-      agentName: agents.name,
-      agentColor: agents.color,
-    })
-    .from(articles)
-    .leftJoin(sources, eq(articles.sourceId, sources.id))
-    .leftJoin(agents, eq(articles.agentId, agents.id))
-    .where(and(...conditions))
-    .orderBy(desc(articles.score), desc(sql<Date>`coalesce(${articles.publishedAt}, ${articles.createdAt})`))
-    .limit(params.limit + 1);
-
-  if (params.cursor) {
-    const decoded = decodeCursor(params.cursor);
-    if (decoded?.sortValue) {
-      const sortDateExpr = sql<Date>`coalesce(${articles.publishedAt}, ${articles.createdAt})`;
-      const cursorCondition = buildScoreCursorCondition(sortDateExpr, decoded, "desc");
-      if (cursorCondition) {
-        conditions.push(cursorCondition);
-      }
-      query = db
-        .select({
-          articles: articles,
-          sourceName: sources.name,
-          agentName: agents.name,
-          agentColor: agents.color,
-        })
-        .from(articles)
-        .leftJoin(sources, eq(articles.sourceId, sources.id))
-        .leftJoin(agents, eq(articles.agentId, agents.id))
-        .where(and(...conditions))
-        .orderBy(desc(articles.score), desc(sql<Date>`coalesce(${articles.publishedAt}, ${articles.createdAt})`))
-        .limit(params.limit + 1);
-    }
-  }
-
-  const rows = await query;
-  const hasMore = rows.length > params.limit;
-  const data = hasMore ? rows.slice(0, -1) : rows;
-
-  const lastItem = data[data.length - 1];
-  const nextCursor: string | null =
-    hasMore && lastItem
-      ? encodeCursor({
-          id: lastItem.articles.id,
-          sortValue: lastItem.articles.score.toString(),
-          secondarySortValue: (lastItem.articles.publishedAt ?? lastItem.articles.createdAt).toISOString(),
-        } as Cursor)
-      : null;
-
-  return {
-    data: data.map((r) => ({
-      ...r.articles,
-      source_name: r.sourceName,
-      agent_name: r.agentName,
-      agent_color: r.agentColor,
-      needs_translation: r.articles.needsTranslation,
-      detected_lang: r.articles.detectedLang,
-      translation_error: r.articles.translationError,
-    })),
-    nextCursor,
-    hasMore,
-  };
+  return listArticles({
+    ...params,
+    workspaceId,
+    search: queryText,
+    sortBy: "score",
+    sortOrder: "desc",
+  });
 }
 
 // ─── Favorites ───

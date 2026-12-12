@@ -8,6 +8,7 @@ import { safeFetchText } from "./safe-fetch.js";
  */
 
 export interface RssItem {
+  categories?: string[];
   title: string;
   description: string;
   content: string;
@@ -61,6 +62,7 @@ function parseXml(xml: string): Record<string, unknown> {
       extractTag(itemXml, "date");
     items.push({
       title: extractTag(itemXml, "title"),
+      categories: readCategories(itemXml),
       description: extractTag(itemXml, "description"),
       content: extractTag(itemXml, "content:encoded") || extractTag(itemXml, "content"),
       link: extractTag(itemXml, "link"),
@@ -84,6 +86,7 @@ function parseXml(xml: string): Record<string, unknown> {
 
       items.push({
         title: extractTag(entryXml, "title"),
+        categories: readCategories(entryXml),
         description: extractTag(entryXml, "summary"),
         content: extractTag(entryXml, "content"),
         link: linkHref || id,
@@ -96,6 +99,17 @@ function parseXml(xml: string): Record<string, unknown> {
 
   result.items = items;
   return result;
+}
+
+/** Publisher-assigned tags: RSS category bodies and Atom category terms. */
+function readCategories(xml: string): string[] {
+  const values = new Set<string>();
+  for (const match of xml.matchAll(/<category\b([^>]*?)(?:\/>|>([\s\S]*?)<\/category>)/gi)) {
+    const value = /\bterm\s*=\s*["']([^"']+)["']/i.exec(match[1])?.[1] ?? match[2] ?? "";
+    const clean = cleanArticleText(decodeXmlEntities(stripCdata(value.trim())));
+    if (clean) values.add(clean);
+  }
+  return [...values];
 }
 
 function extractTag(xml: string, tag: string): string {
@@ -180,6 +194,7 @@ export function parseRssXml(xml: string): RssParseResult {
 
   const items: RssItem[] = rawItems
     .map((raw) => ({
+      categories: raw.categories as string[],
       title: String(raw.title ?? "").trim(),
       description: cleanArticleText(String(raw.description ?? "").trim()),
       content: cleanArticleText(String(raw.content ?? "").trim()),

@@ -73,6 +73,7 @@ export async function processScoreArticle(
       id: articles.id,
       agentId: articles.agentId,
       workspaceId: articles.workspaceId,
+      scoreDetail: articles.scoreDetail,
     })
     .from(articles)
     .where(eq(articles.id, articleId))
@@ -90,6 +91,12 @@ export async function processScoreArticle(
   ]);
 
   const keywords = agentCtx.keywords;
+  // Translation replaces content. Keep source evidence across re-scoring;
+  // analyzeKeywordMatch intersects it with the agent's current keywords.
+  const hits = (article.scoreDetail as { sourceMatchedKeywords?: unknown } | null)?.sourceMatchedKeywords;
+  const sourceMatchedKeywords = Array.isArray(hits)
+    ? hits.filter((tag): tag is string => typeof tag === "string")
+    : [];
 
   logger.debug(
     { articleId, keywords: keywords.length, weights },
@@ -104,6 +111,7 @@ export async function processScoreArticle(
     targetAudience: agentCtx.targetAudience,
     tagFilterMode: agentCtx.tagFilterMode,
     keywords,
+    sourceMatchedKeywords,
     weights,
     logger,
   });
@@ -140,6 +148,7 @@ export async function processScoreArticle(
     keywordMatches: scoreResult.keywordMatches,
     keywordTotal: scoreResult.keywordTotal,
     matchedKeywords: scoreResult.matchedKeywords,
+    sourceMatchedKeywords,
     freshnessScore: scoreResult.freshnessScore,
     sourceTrustScore: scoreResult.sourceTrustScore,
     baseScore: scoreResult.baseScore,

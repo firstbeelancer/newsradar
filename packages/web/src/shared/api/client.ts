@@ -1373,6 +1373,8 @@ export const articlesApi = {
     if (filters?.agent_id) params.set('agentId', filters.agent_id);
     if (filters?.source_id) params.set('sourceId', filters.source_id);
     if (filters?.favorites_only !== undefined) params.set('isFavorite', String(filters.favorites_only));
+    if (filters?.only_matched_tags) params.set('onlyMatchedTags', 'true');
+    if (filters?.include_filtered) params.set('includeFiltered', 'true');
     return apiGet<BackendCursorResponse<BackendArticle>>(`/articles/search?${params.toString()}`).then((payload) =>
       normalizeCursorResponse(payload, normalizeArticle)
     );
