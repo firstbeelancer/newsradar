@@ -164,7 +164,7 @@ export async function recalculateAgentScores(agentId: string, workspaceId: strin
     ? (agentConfig.tags as unknown[]).filter((tag): tag is string => typeof tag === "string")
     : [];
 
-  // Get articles to score
+  // Get articles to score (exclude raw 'deduped' rows so rescore doesn't resurrect duplicates)
   const articlesToScore = await db
     .select({ id: articles.id })
     .from(articles)
@@ -172,7 +172,7 @@ export async function recalculateAgentScores(agentId: string, workspaceId: strin
       and(
         eq(articles.agentId, agentId),
         eq(articles.workspaceId, workspaceId),
-        sql`${articles.status} IN ('new', 'translated', 'analyzed', 'scored', 'deduped', 'published')`
+        sql`${articles.status} IN ('new', 'translated', 'analyzed', 'scored', 'published')`
       )
     )
     .orderBy(sql`${articles.createdAt} DESC`)

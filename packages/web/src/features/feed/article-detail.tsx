@@ -20,6 +20,9 @@ import {
   Sparkles,
   Loader2,
   Languages,
+  Tag,
+  Filter,
+  TriangleAlert,
 } from 'lucide-react';
 import { cn, formatDateTime, cleanArticleText } from '@shared/lib/utils';
 
@@ -259,6 +262,122 @@ export function ArticleDetail({ articleId }: ArticleDetailProps) {
           </div>
         </CardContent>
       </Card>
+
+      {currentArticle.score_detail && Object.keys(currentArticle.score_detail).length > 0 && (
+        <Card>
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <BarChart3 className="h-4 w-4 text-accent" />
+                Разбор скоринга
+              </CardTitle>
+              <Badge className={cn('tabular-nums', scoreColor(currentArticle.score))}>
+                Итог: {scorePercent} / 100
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              <div className="rounded-lg border border-border/60 bg-muted/30 p-2.5">
+                <p className="text-muted-foreground">AI-оценка (55%)</p>
+                <p className="mt-0.5 text-sm font-semibold tabular-nums">
+                  {currentArticle.score_detail.aiScore ?? '—'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border/60 bg-muted/30 p-2.5">
+                <p className="text-muted-foreground">
+                  Теги (20%) · {currentArticle.score_detail.keywordMatches ?? 0}/{currentArticle.score_detail.keywordTotal ?? 0}
+                </p>
+                <p className="mt-0.5 text-sm font-semibold tabular-nums">
+                  {currentArticle.score_detail.keywordScore ?? '—'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border/60 bg-muted/30 p-2.5">
+                <p className="text-muted-foreground">Свежесть (15%)</p>
+                <p className="mt-0.5 text-sm font-semibold tabular-nums">
+                  {currentArticle.score_detail.freshnessScore ?? '—'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border/60 bg-muted/30 p-2.5">
+                <p className="text-muted-foreground">Доверие (10%)</p>
+                <p className="mt-0.5 text-sm font-semibold tabular-nums">
+                  {currentArticle.score_detail.sourceTrustScore ?? '—'}
+                </p>
+              </div>
+            </div>
+
+            {currentArticle.score_detail.aiScores && !currentArticle.score_detail.aiFallbackUsed && !currentArticle.score_detail.aiSkippedReason && (
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                {[
+                  ['Релевантность', currentArticle.score_detail.aiScores.relevance],
+                  ['Новизна', currentArticle.score_detail.aiScores.novelty],
+                  ['Вирусность', currentArticle.score_detail.aiScores.hype],
+                  ['Польза', currentArticle.score_detail.aiScores.practical],
+                  ['РФ-контекст', currentArticle.score_detail.aiScores.local],
+                ].map(([label, val]) => (
+                  <span key={String(label)} className="rounded-full border border-border/70 bg-card px-2.5 py-0.5 text-muted-foreground">
+                    {label}: <strong className="text-foreground tabular-nums">{val ?? '—'}</strong>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {Array.isArray(currentArticle.score_detail.matchedKeywords) && currentArticle.score_detail.matchedKeywords.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground mr-1">
+                  <Tag className="h-3.5 w-3.5" />
+                  Совпавшие теги:
+                </span>
+                {currentArticle.score_detail.matchedKeywords.map((kw) => (
+                  <Badge key={kw} variant="outline" className="bg-accent-light/70 border-accent/25 text-accent text-[11px]">
+                    {kw}
+                  </Badge>
+                ))}
+              </div>
+            )}
+
+            {Array.isArray(currentArticle.score_detail.triggeredChips) && currentArticle.score_detail.triggeredChips.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-xs text-muted-foreground mr-1">
+                  <Filter className="h-3.5 w-3.5" />
+                  Сработавшие чипы:
+                </span>
+                {currentArticle.score_detail.triggeredChips.map((chip) => (
+                  <Badge
+                    key={chip.key}
+                    variant="outline"
+                    className={cn(
+                      'text-[11px]',
+                      chip.scoreModifier < 0
+                        ? 'border-danger/30 bg-danger-light text-danger'
+                        : chip.scoreModifier > 0
+                          ? 'border-emerald-500/30 bg-emerald-50 text-emerald-700'
+                          : 'border-border bg-muted text-muted-foreground'
+                    )}
+                  >
+                    {chip.label} {chip.scoreModifier !== 0 ? `${chip.scoreModifier > 0 ? '+' : ''}${Number(chip.scoreModifier.toFixed(1))}` : ''}
+                  </Badge>
+                ))}
+              </div>
+            )}
+
+            {(currentArticle.relevance_reason || currentArticle.score_detail.relevanceCap !== undefined || currentArticle.score_detail.aiFallbackUsed) && (
+              <div className="space-y-1 rounded-lg bg-muted/40 p-2.5 text-xs text-muted-foreground">
+                {currentArticle.relevance_reason && <p>{currentArticle.relevance_reason}</p>}
+                {currentArticle.score_detail.relevanceCap !== undefined && (
+                  <p>Применён потолок релевантности: максимум {currentArticle.score_detail.relevanceCap} баллов.</p>
+                )}
+                {currentArticle.score_detail.aiFallbackUsed && (
+                  <p className="flex items-center gap-1.5 text-amber-700">
+                    <TriangleAlert className="h-3.5 w-3.5 shrink-0" />
+                    AI-скоринг завершился с резервным значением 50 ({currentArticle.score_detail.aiFallbackReason || 'ошибка модели'}).
+                  </p>
+                )}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {deepSearchResult && (
         <Card>

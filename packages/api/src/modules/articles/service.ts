@@ -16,6 +16,10 @@ export interface ArticleFilters {
   search?: string;
   dateFrom?: string;
   dateTo?: string;
+  minScore?: number;
+  chip?: string;
+  onlyMatchedTags?: boolean;
+  includeFiltered?: boolean;
   isFavorite?: boolean;
   translatedOnly?: boolean;
   sortBy?: "date" | "score";
@@ -45,6 +49,25 @@ function buildArticleConditions(filters: ArticleFilters): SQL[] {
   if (filters.translatedOnly) {
     conditions.push(eq(articles.needsTranslation, false));
     conditions.push(sql`${articles.detectedLang} IS NOT NULL AND ${articles.detectedLang} != 'ru'`);
+  }
+  if (filters.minScore !== undefined && Number.isFinite(filters.minScore) && filters.minScore > 0) {
+    conditions.push(sql`${articles.score} >= ${filters.minScore}`);
+  }
+  if (filters.chip) {
+    conditions.push(
+      sql`EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(${articles.scoreDetail}->'triggeredChips', '[]'::jsonb)) elem WHERE elem->>'key' = ${filters.chip})`
+    );
+  }
+  if (filters.onlyMatchedTags) {
+    conditions.push(sql`COALESCE((${articles.scoreDetail}->>'keywordMatches')::int, 0) > 0`);
+  }
+  // When an agent uses strict tag filtering, hide scored articles that had no tag
+  // matches (is_relevant = false) unless the caller explicitly asks for them or
+  // is browsing favorites.
+  if (!filters.includeFiltered && filters.isFavorite !== true) {
+    conditions.push(
+      sql`(${articles.isRelevant} IS NOT FALSE OR COALESCE(${agents.config}->>'tagFilterMode', 'score') != 'strict')`
+    );
   }
   if (filters.dateFrom) {
     const fromDate = new Date(filters.dateFrom);
@@ -128,6 +151,9 @@ export async function getArticleById(id: string, workspaceId: string) {
     source_name: result[0].sourceName,
     agent_name: result[0].agentName,
     agent_color: result[0].agentColor,
+    score_detail: result[0].articles.scoreDetail,
+    is_relevant: result[0].articles.isRelevant,
+    relevance_reason: result[0].articles.relevanceReason,
   };
 }
 
@@ -215,6 +241,9 @@ export async function listArticles(
       source_name: r.sourceName,
       agent_name: r.agentName,
       agent_color: r.agentColor,
+      score_detail: r.articles.scoreDetail,
+      is_relevant: r.articles.isRelevant,
+      relevance_reason: r.articles.relevanceReason,
       needs_translation: r.articles.needsTranslation,
       detected_lang: r.articles.detectedLang,
       translation_error: r.articles.translationError,
@@ -229,6 +258,7 @@ export async function listArticleSelectionIds(filters: ArticleFilters & { maxIds
   const rows = await db
     .select({ id: articles.id })
     .from(articles)
+    .leftJoin(agents, eq(articles.agentId, agents.id))
     .where(and(...conditions))
     .orderBy(desc(sql<Date>`coalesce(${articles.publishedAt}, ${articles.createdAt})`), desc(articles.id))
     .limit(filters.maxIds + 1);

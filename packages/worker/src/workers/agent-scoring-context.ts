@@ -6,9 +6,13 @@ export interface AgentScoringContextInput {
   config: Record<string, unknown> | null;
 }
 
+export type TagFilterMode = "score" | "strict";
+
 export interface AgentScoringContext {
   topic?: string;
   tone?: string;
+  targetAudience?: string;
+  tagFilterMode: TagFilterMode;
   keywords: string[];
 }
 
@@ -32,9 +36,12 @@ export function buildAgentScoringContext(agent: AgentScoringContextInput): Agent
   const tags = getConfiguredTags(config);
   const topic = `${agent.name} ${agent.description ?? ""}${tags.length ? `\nTags: ${tags.join(", ")}` : ""}`.trim();
   const tone = (config.tone as string) ?? "professional";
+  const rawAudience = typeof config.targetAudience === "string" ? config.targetAudience.trim() : "";
+  const targetAudience = rawAudience || undefined;
+  const tagFilterMode: TagFilterMode = config.tagFilterMode === "strict" ? "strict" : "score";
   const keywords = tags.length > 0
     ? normalizeKeywords(tags)
     : normalizeKeywords(extractKeywords(`${agent.name} ${agent.description ?? ""}`));
 
-  return { topic, tone, keywords };
+  return { topic, tone, targetAudience, tagFilterMode, keywords };
 }

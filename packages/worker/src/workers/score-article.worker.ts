@@ -36,6 +36,8 @@ export interface ScoreArticleJob {
 async function resolveAgentContext(agentId: string): Promise<{
   topic?: string;
   tone?: string;
+  targetAudience?: string;
+  tagFilterMode: "score" | "strict";
   keywords: string[];
 }> {
   const result = await db
@@ -45,7 +47,7 @@ async function resolveAgentContext(agentId: string): Promise<{
     .limit(1);
 
   const agent = result[0];
-  if (!agent) return { keywords: [] };
+  if (!agent) return { tagFilterMode: "score", keywords: [] };
 
   return buildAgentScoringContext({
     name: agent.name,
@@ -99,6 +101,8 @@ export async function processScoreArticle(
     workspaceId: article.workspaceId,
     agentTopic: agentCtx.topic,
     agentTone: agentCtx.tone,
+    targetAudience: agentCtx.targetAudience,
+    tagFilterMode: agentCtx.tagFilterMode,
     keywords,
     weights,
     logger,
@@ -130,6 +134,7 @@ export async function processScoreArticle(
   };
 
   const articleScoreDetail = {
+    aiScores: scoreResult.aiScores,
     aiScore: scoreResult.aiScore,
     keywordScore: scoreResult.keywordScore,
     keywordMatches: scoreResult.keywordMatches,
@@ -142,7 +147,11 @@ export async function processScoreArticle(
     weightedScore: scoreResult.weightedScore,
     aiFallbackUsed: scoreResult.aiFallbackUsed,
     aiFallbackReason: scoreResult.aiFallbackReason,
+    aiSkippedReason: scoreResult.aiSkippedReason,
     relevanceCap: scoreResult.relevanceCap,
+    isRelevant: scoreResult.isRelevant,
+    relevanceReason: scoreResult.relevanceReason,
+    tagFilterMode: scoreResult.tagFilterMode,
     triggeredChips: scoreResult.triggeredChips,
   } as Record<string, unknown>;
 
@@ -158,12 +167,14 @@ export async function processScoreArticle(
     });
   }
 
-  // Update article score and status
+  // Update article score, relevance verdict and status
   await db
     .update(articles)
     .set({
       score: scoreResult.weightedScore.toFixed(1),
       scoreDetail: articleScoreDetail,
+      isRelevant: scoreResult.isRelevant,
+      relevanceReason: scoreResult.relevanceReason,
       status: "scored",
       updatedAt: scoredAt,
     })

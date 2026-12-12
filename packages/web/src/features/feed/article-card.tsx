@@ -4,7 +4,7 @@ import { Card, CardContent } from '@shared/ui/card';
 import { Badge } from '@shared/ui/badge';
 import { Button } from '@shared/ui/button';
 import { Checkbox } from '@shared/ui/checkbox';
-import { Bookmark, ExternalLink, Calendar, Search, Sparkles, Clock, Languages, Loader2, TriangleAlert } from 'lucide-react';
+import { Bookmark, ExternalLink, Calendar, Search, Sparkles, Clock, Languages, Loader2, TriangleAlert, Tag } from 'lucide-react';
 import { cn, truncate, formatDateTime, cleanArticleText, stripEditorialTitlePrefix } from '@shared/lib/utils';
 import type { Article } from '@shared/api/client';
 
@@ -70,6 +70,17 @@ export function ArticleCard({
   const preview = cleanArticleText(article.ai_summary || article.description || article.content || article.original_description || '');
   const agentStyle = getArticleAgentStyle(article.agent_color);
   const isStale = isArticleStale(article.published_at);
+  const scoreDetail = article.score_detail;
+  const matchedKeywords = Array.isArray(scoreDetail?.matchedKeywords) ? scoreDetail.matchedKeywords : [];
+  const keywordTotal = typeof scoreDetail?.keywordTotal === 'number' ? scoreDetail.keywordTotal : 0;
+  const keywordMatches = typeof scoreDetail?.keywordMatches === 'number' ? scoreDetail.keywordMatches : matchedKeywords.length;
+  const triggeredChips = Array.isArray(scoreDetail?.triggeredChips)
+    ? scoreDetail.triggeredChips.filter((chip) => !(isStale && chip.key === 'outdated'))
+    : [];
+  const isOfftopic =
+    article.status === 'scored' &&
+    ((keywordTotal > 0 && keywordMatches === 0 && article.is_relevant === false) ||
+      (typeof scoreDetail?.relevanceCap === 'number' && scoreDetail.relevanceCap <= 20));
   const needsTranslation = Boolean(article.needs_translation);
   // A finished-but-failed translation must not keep showing a spinner: the
   // worker has already given up, so nothing is going to change on its own.
@@ -180,6 +191,49 @@ export function ArticleCard({
                 >
                   {agentStyle && <span className="h-1.5 w-1.5 rounded-full bg-[var(--agent-color)]" />}
                   {article.agent_name}
+                </Badge>
+              )}
+              {triggeredChips.slice(0, 3).map((chip) => (
+                <Badge
+                  key={chip.key}
+                  variant="outline"
+                  title={chip.pattern ? `Чип-фильтр «${chip.label}» (${chip.pattern})` : `Чип-фильтр «${chip.label}»`}
+                  className={cn(
+                    'gap-1 text-[10px] font-medium',
+                    chip.scoreModifier < 0
+                      ? 'border-danger/25 bg-danger-light text-danger'
+                      : chip.scoreModifier > 0
+                        ? 'border-emerald-500/25 bg-emerald-50 text-emerald-700'
+                        : 'border-border bg-muted text-ink-500'
+                  )}
+                >
+                  <span>{chip.label}</span>
+                  {chip.scoreModifier !== 0 && (
+                    <span className="tabular-nums opacity-85">
+                      {chip.scoreModifier > 0 ? '+' : ''}{Number(chip.scoreModifier.toFixed(1))}
+                    </span>
+                  )}
+                </Badge>
+              ))}
+              {matchedKeywords.slice(0, 3).map((kw) => (
+                <span
+                  key={kw}
+                  className="inline-flex items-center gap-0.5 rounded-full bg-accent/8 px-2 py-0.5 text-[10px] font-medium text-accent"
+                >
+                  <Tag className="h-2.5 w-2.5 opacity-75" />
+                  {kw}
+                </span>
+              ))}
+              {matchedKeywords.length > 3 && (
+                <span className="text-[10px] font-medium text-ink-400">+{matchedKeywords.length - 3}</span>
+              )}
+              {isOfftopic && (
+                <Badge
+                  variant="outline"
+                  title={article.relevance_reason || 'Не совпало ни одного тега агента — скор ограничен'}
+                  className="border-border/80 bg-muted/70 text-[10px] text-ink-400"
+                >
+                  Вне тегов
                 </Badge>
               )}
             </div>

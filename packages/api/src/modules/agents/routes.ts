@@ -61,7 +61,7 @@ const chipFilterSchema = z.object({
       "age_days_lte",
     ])
     .default("contains"),
-  scoreModifier: z.number().min(-100).max(100).default(0),
+  scoreModifier: z.number().min(-1000).max(1000).default(0),
   color: z.string().max(20).default("default"),
   icon: z.string().max(50).optional(),
   isActive: z.boolean().default(true),
@@ -73,6 +73,7 @@ const agentConfigSchema = z.object({
   systemPrompt: z.string().optional(),
   userPrompt: z.string().optional(),
   tags: z.array(z.string()).optional(),
+  tagFilterMode: z.enum(["score", "strict"]).optional(),
   scoringWeights: scoringWeightSchema.optional(),
   chipFilters: z.array(chipFilterSchema).optional(),
   fetchSchedule: z.string().optional(),

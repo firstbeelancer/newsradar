@@ -5,7 +5,9 @@ import {
   calculateHybridScore,
   computeRelevanceCap,
   DEFAULT_AI_WEIGHTS,
+  extractJsonObject,
   HYBRID_WEIGHTS,
+  matchesChipFilter,
 } from "./scorer.js";
 
 describe("analyzeKeywordMatch", () => {
@@ -32,6 +34,70 @@ describe("analyzeKeywordMatch", () => {
 
     expect(result.matchedKeywords).toEqual(["пол", "сп"]);
     expect(result.matchedCount).toBe(2);
+  });
+
+  it("matches English tags against originalTitle/originalDescription after translation", () => {
+    const result = analyzeKeywordMatch(
+      "Новая угроза нулевого дня поражает серверы",
+      "Эксперты описывают новую программу-вымогатель.",
+      "",
+      ["zero-day", "malware", "backup"],
+      "New zero-day malware targets enterprise backups",
+      "Researchers found a backdoor wiping backups."
+    );
+
+    expect(result.matchedKeywords).toEqual(["zero-day", "malware", "backup"]);
+    expect(result.matchedCount).toBe(3);
+    expect(result.score).toBeGreaterThanOrEqual(90);
+  });
+
+  it("does not dilute keywordScore when an agent has 40+ tags", () => {
+    const fortyThreeTags = Array.from({ length: 40 }, (_, i) => `tag${i}`).concat([
+      "уязвимость",
+      "cve",
+      "rce",
+      "атака",
+    ]);
+    const result = analyzeKeywordMatch(
+      "Критическая RCE-уязвимость CVE-2026-1234 используется в атаках",
+      "",
+      "",
+      fortyThreeTags
+    );
+
+    expect(result.matchedCount).toBe(4);
+    expect(result.score).toBe(100);
+  });
+});
+
+describe("extractJsonObject", () => {
+  it("extracts JSON from <think> blocks and markdown fences", () => {
+    const raw = `<think>Reasoning about article...</think>\n\`\`\`json\n{"relevance":85,"novelty":70,"hype":60,"practical":80,"local":50}\n\`\`\``;
+    expect(JSON.parse(extractJsonObject(raw))).toEqual({
+      relevance: 85,
+      novelty: 70,
+      hype: 60,
+      practical: 80,
+      local: 50,
+    });
+  });
+});
+
+describe("matchesChipFilter", () => {
+  it("does not trigger short «как» on unrelated Russian words like «какие» or «никак»", () => {
+    const filter = {
+      id: "1",
+      key: "actionable",
+      label: "Actionable",
+      pattern: "как,пошагов,руководство",
+      operator: "contains",
+      scoreModifier: 6,
+    };
+
+    expect(matchesChipFilter(filter, "какие уязвимости разбирали чаще других", "какие уязвимости", 60, 0)).toBe(false);
+    expect(matchesChipFilter(filter, "это никак не влияет на систему", "это никак", 60, 0)).toBe(false);
+    expect(matchesChipFilter(filter, "как настроить wireguard за 5 минут", "как настроить", 60, 0)).toBe(true);
+    expect(matchesChipFilter(filter, "пошаговое руководство по защите linux", "пошаговое", 60, 0)).toBe(true);
   });
 });
 

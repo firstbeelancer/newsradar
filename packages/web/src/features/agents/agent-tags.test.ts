@@ -86,4 +86,9 @@ describe('buildAgentFormPayload', () => {
     expect(payload.description).toBe('infra news');
     expect(payload.config?.tone).toBe('professional');
   });
+
+  it('persists tagFilterMode (defaulting to score and forwarding strict)', () => {
+    expect(buildAgentFormPayload(base).config?.tagFilterMode).toBe('score');
+    expect(buildAgentFormPayload({ ...base, tagFilterMode: 'strict' }).config?.tagFilterMode).toBe('strict');
+  });
 });

@@ -114,6 +114,12 @@ interface BackendArticle {
   agent_name?: string | null;
   agentColor?: string | null;
   agent_color?: string | null;
+  scoreDetail?: ArticleScoreDetail | null;
+  score_detail?: ArticleScoreDetail | null;
+  isRelevant?: boolean | null;
+  is_relevant?: boolean | null;
+  relevanceReason?: string | null;
+  relevance_reason?: string | null;
   metadata?: Record<string, unknown>;
 }
 
@@ -290,6 +296,9 @@ export function normalizeArticle(raw: BackendArticle): Article {
     published_at: publishedAt,
     collected_at: collectedAt,
     score: normalizedScore,
+    score_detail: raw.score_detail ?? raw.scoreDetail ?? undefined,
+    is_relevant: raw.is_relevant ?? raw.isRelevant ?? null,
+    relevance_reason: raw.relevance_reason ?? raw.relevanceReason ?? null,
     is_favorite: raw.is_favorite ?? raw.isFavorite ?? false,
     status: (raw.status as Article['status']) ?? 'new',
     language: raw.language ?? undefined,
@@ -631,6 +640,7 @@ export interface Agent {
     systemPrompt?: string;
     userPrompt?: string;
     tags?: string[];
+    tagFilterMode?: 'score' | 'strict';
     scoringWeights?: {
       relevance: number;
       novelty: number;
@@ -661,6 +671,7 @@ export interface CreateAgentDto {
     systemPrompt?: string;
     userPrompt?: string;
     tags?: string[];
+    tagFilterMode?: 'score' | 'strict';
     scoringWeights?: {
       relevance: number;
       novelty: number;
@@ -856,6 +867,42 @@ export interface SourceTestResult {
 
 // ─── Article Types ───────────────────────────────────────────────────────────
 
+export interface ArticleTriggeredChip {
+  key: string;
+  label: string;
+  scoreModifier: number;
+  operator?: string;
+  pattern?: string | null;
+}
+
+export interface ArticleScoreDetail {
+  aiScores?: {
+    relevance?: number;
+    novelty?: number;
+    hype?: number;
+    practical?: number;
+    local?: number;
+  };
+  aiScore?: number;
+  keywordScore?: number;
+  keywordMatches?: number;
+  keywordTotal?: number;
+  matchedKeywords?: string[];
+  freshnessScore?: number;
+  sourceTrustScore?: number;
+  baseScore?: number;
+  chipModifierTotal?: number;
+  weightedScore?: number;
+  aiFallbackUsed?: boolean;
+  aiFallbackReason?: string;
+  aiSkippedReason?: string;
+  relevanceCap?: number;
+  isRelevant?: boolean;
+  relevanceReason?: string;
+  tagFilterMode?: 'score' | 'strict';
+  triggeredChips?: ArticleTriggeredChip[];
+}
+
 export interface Article {
   id: string;
   title: string;
@@ -873,6 +920,9 @@ export interface Article {
   published_at: string | null;
   collected_at: string;
   score: number;
+  score_detail?: ArticleScoreDetail;
+  is_relevant?: boolean | null;
+  relevance_reason?: string | null;
   is_favorite: boolean;
   status: 'new' | 'read' | 'archived' | 'fetched' | 'translated' | 'analyzed' | 'scored' | 'deduped' | 'published';
   language?: string;
@@ -890,6 +940,10 @@ export interface ArticleFilters {
   search?: string;
   date_from?: string;
   date_to?: string;
+  min_score?: number;
+  chip?: string;
+  only_matched_tags?: boolean;
+  include_filtered?: boolean;
   favorites_only?: boolean;
   translated_only?: boolean;
   sort_by?: 'date' | 'score';
@@ -1299,6 +1353,10 @@ export const articlesApi = {
     if (filters?.search) params.set('search', filters.search);
     if (filters?.date_from) params.set('dateFrom', filters.date_from);
     if (filters?.date_to) params.set('dateTo', filters.date_to);
+    if (filters?.min_score !== undefined && filters.min_score > 0) params.set('minScore', String(filters.min_score));
+    if (filters?.chip) params.set('chip', filters.chip);
+    if (filters?.only_matched_tags) params.set('onlyMatchedTags', 'true');
+    if (filters?.include_filtered) params.set('includeFiltered', 'true');
     if (filters?.favorites_only !== undefined) params.set('isFavorite', String(filters.favorites_only));
     if (filters?.translated_only !== undefined) params.set('translatedOnly', String(filters.translated_only));
     if (filters?.sort_by) params.set('sortBy', filters.sort_by);
@@ -1328,6 +1386,10 @@ export const articlesApi = {
     if (filters?.search) params.set('search', filters.search);
     if (filters?.date_from) params.set('dateFrom', filters.date_from);
     if (filters?.date_to) params.set('dateTo', filters.date_to);
+    if (filters?.min_score !== undefined && filters.min_score > 0) params.set('minScore', String(filters.min_score));
+    if (filters?.chip) params.set('chip', filters.chip);
+    if (filters?.only_matched_tags) params.set('onlyMatchedTags', 'true');
+    if (filters?.include_filtered) params.set('includeFiltered', 'true');
     if (filters?.favorites_only !== undefined) params.set('isFavorite', String(filters.favorites_only));
     if (filters?.sort_by) params.set('sortBy', filters.sort_by);
     if (filters?.sort_order) params.set('sortOrder', filters.sort_order);

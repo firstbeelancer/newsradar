@@ -38,6 +38,7 @@ export const DEFAULT_AGENT_CONFIG = {
   systemPrompt: "",
   userPrompt: "",
   tags: [] as string[],
+  tagFilterMode: "score" as "score" | "strict",
   scoringWeights: DEFAULT_SCORING_WEIGHTS,
   chipFilters: [] as unknown[],
   fetchSchedule: "",

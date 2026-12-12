@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { Label } from '@shared/ui/label';
 import { Badge } from '@shared/ui/badge';
 import type { Agent, CreateAgentDto, UpdateAgentDto, ChipFilter } from '@shared/api/client';
-import { chipFiltersApi } from '@shared/api/client';
+import { chipFiltersApi, scoringApi } from '@shared/api/client';
 import { Shield, Brain, Megaphone, Heart, Paintbrush, Plus, X, GripVertical, Hammer, Wrench, Bot, Globe, Zap, Star, Eye, Search, BookOpen, Rss, MessageCircle, Target, Lightbulb, Compass, Newspaper, Settings2, Sliders, Filter, MessageSquare, type LucideIcon } from 'lucide-react';
 import { cn } from '@shared/lib/utils';
 import { buildAgentFormPayload, buildAgentTags } from './agent-tags';
@@ -98,11 +98,13 @@ export function AgentForm({ agent, open, onOpenChange, onSubmit, isSubmitting }:
   const [subjectArea, setSubjectArea] = useState('');
   const [tags, setTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState('');
+  const [tagFilterMode, setTagFilterMode] = useState<'score' | 'strict'>('score');
   const [targetAudience, setTargetAudience] = useState('');
   const [tone, setTone] = useState('профессиональный');
   const [systemPrompt, setSystemPrompt] = useState('');
   const [weights, setWeights] = useState(DEFAULT_WEIGHTS);
   const [chipFilters, setChipFilters] = useState<Partial<ChipFilter>[]>([]);
+  const [modifierDrafts, setModifierDrafts] = useState<Record<number, string>>({});
   const [loadedFilterIds, setLoadedFilterIds] = useState<Set<string>>(new Set());
   const [customSubjectArea, setCustomSubjectArea] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -122,7 +124,9 @@ export function AgentForm({ agent, open, onOpenChange, onSubmit, isSubmitting }:
       setTone(agent.config?.tone || 'профессиональный');
       setSystemPrompt(agent.config?.systemPrompt || '');
       setTags(agent.config?.tags || []);
+      setTagFilterMode(agent.config?.tagFilterMode === 'strict' ? 'strict' : 'score');
       setWeights(agent.config?.scoringWeights || DEFAULT_WEIGHTS);
+      setModifierDrafts({});
       // Load chip filters from API
       chipFiltersApi.list(agent.id).then((filters) => {
         setChipFilters(filters);
@@ -134,7 +138,8 @@ export function AgentForm({ agent, open, onOpenChange, onSubmit, isSubmitting }:
     } else {
       setName(''); setDescription(''); setIcon('bot'); setColor('#3b82f6');
       setSubjectArea(''); setCustomSubjectArea(''); setTargetAudience(''); setTone('профессиональный');
-      setSystemPrompt(''); setTags([]); setWeights(DEFAULT_WEIGHTS); setChipFilters([...DEFAULT_CHIP_FILTERS]);
+      setSystemPrompt(''); setTags([]); setTagFilterMode('score'); setWeights(DEFAULT_WEIGHTS); setChipFilters([...DEFAULT_CHIP_FILTERS]);
+      setModifierDrafts({});
       setLoadedFilterIds(new Set());
     }
     setErrors({}); setTab('basic');
@@ -208,6 +213,7 @@ export function AgentForm({ agent, open, onOpenChange, onSubmit, isSubmitting }:
       systemPrompt,
       tags,
       tagInput,
+      tagFilterMode,
       scoringWeights: weights,
     });
 
@@ -253,6 +259,14 @@ export function AgentForm({ agent, open, onOpenChange, onSubmit, isSubmitting }:
         }
       } catch (err) {
         console.error('Failed to save chip filters:', err);
+      }
+
+      // When editing an existing agent, queue rescore so updated tags, weights,
+      // tagFilterMode, and chip filters apply immediately to existing articles.
+      if (agent?.id) {
+        void scoringApi.recalculate(agent.id).catch((err) => {
+          console.error('Failed to trigger agent rescore:', err);
+        });
       }
     }
 
@@ -410,9 +424,45 @@ export function AgentForm({ agent, open, onOpenChange, onSubmit, isSubmitting }:
                   </Button>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Агент не ищет весь интернет по этим словам: он забирает новости из привязанных источников,
-                  а затем использует ключевые слова для оценки релевантности и сортировки.
+                  Агент забирает новости из привязанных источников, проверяет совпадения по русскому тексту и английскому оригиналу,
+                  и применяет выбранный режим фильтрации ниже.
                 </p>
+
+                <div className="pt-2 space-y-1.5">
+                  <Label className="text-xs">Режим работы с тегами</Label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTagFilterMode('score')}
+                      className={cn(
+                        'rounded-xl border-2 p-3 text-left transition-all',
+                        tagFilterMode === 'score'
+                          ? 'border-accent bg-accent-light'
+                          : 'border-border/80 hover:border-muted-foreground/40'
+                      )}
+                    >
+                      <p className="text-xs font-semibold text-foreground">Оценка и сортировка</p>
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        Все новости в ленте; теги повышают скор, а оффтоп опускается вниз (≤ 20).
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTagFilterMode('strict')}
+                      className={cn(
+                        'rounded-xl border-2 p-3 text-left transition-all',
+                        tagFilterMode === 'strict'
+                          ? 'border-accent bg-accent-light'
+                          : 'border-border/80 hover:border-muted-foreground/40'
+                      )}
+                    >
+                      <p className="text-xs font-semibold text-foreground">Строгий отбор по тегам</p>
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        В ленте агента показываются только новости с совпадением хотя бы одного тега.
+                      </p>
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {/* Icon */}
@@ -655,12 +705,28 @@ export function AgentForm({ agent, open, onOpenChange, onSubmit, isSubmitting }:
                         </select>
                       </div>
                       <div className="space-y-1">
-                        <Label className="text-[11px] text-muted-foreground">Модификатор score</Label>
+                        <Label className="text-[11px] text-muted-foreground">Модификатор score (баллы)</Label>
                         <input
                           type="text"
                           inputMode="decimal"
-                          value={cf.scoreModifier ?? 0}
-                          onChange={(e) => updateChipFilter(i, 'scoreModifier', parseScoreModifierInput(e.target.value))}
+                          value={modifierDrafts[i] ?? String(cf.scoreModifier ?? 0)}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setModifierDrafts(prev => ({ ...prev, [i]: raw }));
+                            if (raw.trim() !== '' && raw.trim() !== '-' && !raw.endsWith('.') && !raw.endsWith(',')) {
+                              updateChipFilter(i, 'scoreModifier', parseScoreModifierInput(raw));
+                            }
+                          }}
+                          onBlur={(e) => {
+                            const parsed = parseScoreModifierInput(e.target.value);
+                            updateChipFilter(i, 'scoreModifier', parsed);
+                            setModifierDrafts(prev => {
+                              const next = { ...prev };
+                              delete next[i];
+                              return next;
+                            });
+                          }}
+                          placeholder="Напр.: 15 или -20"
                           className={cn(
                             'w-full rounded-lg border bg-card px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-accent',
                             (cf.scoreModifier ?? 0) > 0 ? 'border-green-300 text-green-700' :
@@ -668,6 +734,11 @@ export function AgentForm({ agent, open, onOpenChange, onSubmit, isSubmitting }:
                             'border-border'
                           )}
                         />
+                        {cf.scoreModifier !== undefined && cf.scoreModifier !== 0 && Math.abs(cf.scoreModifier) < 1 && (
+                          <p className="text-[10px] text-amber-600">
+                            Шкала 0–100: значение {cf.scoreModifier} почти не изменит скор. Поставьте баллы (напр. {Math.round(cf.scoreModifier * 100)}).
+                          </p>
+                        )}
                       </div>
                     </div>
 

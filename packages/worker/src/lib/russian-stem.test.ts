@@ -52,6 +52,21 @@ describe("buildKeywordRegex — русские словоформы", () => {
     expect(matches("соболь", "соболезнования семье пострадавшего")).toBe(false);
     expect(matches("атака", "атакадемический разбор")).toBe(false);
   });
+
+  it("ловит многословные русские теги в разных падежах", () => {
+    expect(matches("резервное копирование", "Настройка резервного копирования в Linux")).toBe(true);
+    expect(matches("резервное копирование", "Система с резервным копированием данных")).toBe(true);
+  });
+
+  it("ловит беглую гласную («утечек») и слитную приставку «кибер» («кибератаки»)", () => {
+    expect(matches("утечка", "Число утечек данных выросло вдвое")).toBe(true);
+    expect(matches("атака", "Гейтс: в 2027 году кибератаки будут происходить каждую неделю")).toBe(true);
+  });
+
+  it("ловит 0-day/zero day для zero-day и множественное число английских тегов", () => {
+    expect(matches("zero-day", "Microsoft экстренно патчит еще одну 0-day-уязвимость в IIS")).toBe(true);
+    expect(matches("backup", "Automated backups failed on cluster")).toBe(true);
+  });
 });
 
 describe("buildKeywordRegex — латиница и аббревиатуры остаются точными", () => {

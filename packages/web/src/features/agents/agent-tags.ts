@@ -25,6 +25,7 @@ export interface AgentFormValues {
   systemPrompt: string;
   tags: string[];
   tagInput: string;
+  tagFilterMode?: 'score' | 'strict';
   scoringWeights: Record<string, number>;
 }
 
@@ -47,6 +48,7 @@ export function buildAgentFormPayload(values: AgentFormValues): CreateAgentDto {
       tone: values.tone.trim() || undefined,
       systemPrompt: values.systemPrompt.trim() || undefined,
       tags: buildAgentTags(values.tags, values.tagInput),
+      tagFilterMode: values.tagFilterMode ?? 'score',
       scoringWeights: values.scoringWeights,
     },
   } as CreateAgentDto;

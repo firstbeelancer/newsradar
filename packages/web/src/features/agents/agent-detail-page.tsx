@@ -53,6 +53,7 @@ import {
   Activity,
   CheckCircle2,
   XCircle,
+  RefreshCw,
   type LucideIcon,
 } from 'lucide-react';
 import { cleanArticleText, cn, formatDateTime } from '@shared/lib/utils';
@@ -89,7 +90,7 @@ function getAgentIcon(iconStr?: string): LucideIcon {
   return ICON_MAP[key] || Bot;
 }
 import type { CreateAgentDto, UpdateAgentDto, AgentStats, ChipFilter } from '@shared/api/client';
-import { agentsApi, sourcesApi, chipFiltersApi, articlesApi, type Article, type Source, type UpdateSourceDto } from '@shared/api/client';
+import { agentsApi, sourcesApi, chipFiltersApi, articlesApi, scoringApi, type Article, type Source, type UpdateSourceDto } from '@shared/api/client';
 import { useGenerationStore } from '@shared/stores/generation-store';
 
 // ─── Inline articles list for agent detail ───────────────────────────────────
@@ -305,6 +306,7 @@ export function AgentDetailPage({ agentId: id }: AgentDetailPageProps) {
   const [editingSource, setEditingSource] = useState<Source | null>(null);
   const [savingSourceEdit, setSavingSourceEdit] = useState(false);
   const [deletingAgentArticles, setDeletingAgentArticles] = useState(false);
+  const [rescoring, setRescoring] = useState(false);
   const [chipFilters, setChipFilters] = useState<ChipFilter[]>([]);
   const [checkingSources, setCheckingSources] = useState(false);
   const [checkSummary, setCheckSummary] = useState<string | null>(null);
@@ -359,6 +361,28 @@ export function AgentDetailPage({ agentId: id }: AgentDetailPageProps) {
       addToast({ title: 'Сбор запущен', description: 'Агент собирает новости', variant: 'success' });
     } catch {
       // Error handled by store
+    }
+  };
+
+  const handleRescore = async () => {
+    if (!id || rescoring) return;
+    setRescoring(true);
+    try {
+      const result = await scoringApi.recalculate(id);
+      addToast({
+        title: 'Перескоринг запущен',
+        description: `В очереди на пересчёт: ${result.articlesQueued} новостей`,
+        variant: 'success',
+      });
+      window.dispatchEvent(new Event('newsradar:refresh'));
+    } catch (err) {
+      addToast({
+        title: 'Не удалось запустить перескоринг',
+        description: err instanceof Error ? err.message : 'Попробуй ещё раз',
+        variant: 'danger',
+      });
+    } finally {
+      setRescoring(false);
     }
   };
 
@@ -561,6 +585,11 @@ export function AgentDetailPage({ agentId: id }: AgentDetailPageProps) {
             <Badge variant={currentAgent.is_active ? 'success' : 'default'} className="shrink-0">
               {currentAgent.is_active ? 'Активен' : 'Пауза'}
             </Badge>
+            {currentAgent.config?.tagFilterMode === 'strict' && (
+              <Badge variant="outline" className="shrink-0 text-[10px] border-accent/30 text-accent bg-accent-light">
+                Строгий отбор по тегам
+              </Badge>
+            )}
           </div>
           {currentAgent.description && (
             <p className="text-sm text-muted-foreground mt-1 line-clamp-2">{currentAgent.description}</p>
@@ -570,6 +599,10 @@ export function AgentDetailPage({ agentId: id }: AgentDetailPageProps) {
           <Button variant="danger" size="sm" onClick={handleDeleteAgentArticles} loading={deletingAgentArticles}>
             <Trash2 className="h-4 w-4" />
             <span className="hidden sm:inline">Удалить новости</span>
+          </Button>
+          <Button variant="outline" size="sm" onClick={handleRescore} loading={rescoring} title="Пересчитать скоринг статей агента">
+            <RefreshCw className="h-4 w-4" />
+            <span className="hidden sm:inline">Перескорить</span>
           </Button>
           <Button variant="outline" size="sm" onClick={() => setFormOpen(true)}>
             <Pencil className="h-4 w-4" />
@@ -660,7 +693,7 @@ export function AgentDetailPage({ agentId: id }: AgentDetailPageProps) {
               {cf.label}
               {cf.scoreModifier !== 0 && (
                 <span className={cf.scoreModifier > 0 ? 'text-green-600' : 'text-red-600'}>
-                  {cf.scoreModifier > 0 ? '+' : ''}{(cf.scoreModifier * 100).toFixed(0)}%
+                  {cf.scoreModifier > 0 ? '+' : ''}{Number(cf.scoreModifier.toFixed(1))}
                 </span>
               )}
             </span>

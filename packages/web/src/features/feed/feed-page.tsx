@@ -9,7 +9,7 @@ import { useAgentsStore } from '@shared/stores/agents-store';
 import { useGenerationStore } from '@shared/stores/generation-store';
 import { useSourcesStore } from '@shared/stores/sources-store';
 import { useToast } from '@shared/ui/toast';
-import { articlesApi, deepsearchApi, type Article, type ArticleFilters } from '@shared/api/client';
+import { articlesApi, deepsearchApi, scoringApi, type Article, type ArticleFilters } from '@shared/api/client';
 import { ArticleCard } from './article-card';
 import { FeedFilters, type FeedFiltersState } from './feed-filters';
 import {
@@ -20,6 +20,7 @@ import {
   ArrowDownWideNarrow,
   ArrowUpWideNarrow,
   CheckSquare,
+  RefreshCw,
   Sparkles,
   X,
   Zap,
@@ -70,16 +71,20 @@ export function FeedPage() {
   const { addToast } = useToast();
 
   const [search, setSearch] = useState('');
-  const [sortBy, setSortBy] = useState<'date' | 'score'>('date');
+  const [sortBy, setSortBy] = useState<'date' | 'score'>(agentIdFromRoute ? 'score' : 'date');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
   const [filters, setFilters] = useState<FeedFiltersState>({
     agentId: agentIdFromRoute ?? '',
     sourceId: '',
-    status: '',
+    minScore: '',
+    chip: '',
+    onlyMatchedTags: false,
+    includeFiltered: false,
     favoritesOnly: false,
   });
   const [isSelectingAll, setIsSelectingAll] = useState(false);
   const [agentCollectLoading, setAgentCollectLoading] = useState(false);
+  const [agentRescoreLoading, setAgentRescoreLoading] = useState(false);
 
   useEffect(() => {
     fetchAgents();
@@ -95,14 +100,20 @@ export function FeedPage() {
 
   useEffect(() => {
     if (agentIdFromRoute) {
-      setFilters((f) => ({ ...f, agentId: agentIdFromRoute, sourceId: '' }));
+      setFilters((f) => ({ ...f, agentId: agentIdFromRoute, sourceId: '', chip: '', includeFiltered: false }));
+      setSortBy('score');
+      setSortOrder('desc');
     }
   }, [agentIdFromRoute]);
 
+  const parsedMinScore = filters.minScore ? Number(filters.minScore) : undefined;
   const articleFilters: ArticleFilters = {
     agent_id: filters.agentId || undefined,
     source_id: filters.sourceId || undefined,
-    status: filters.status || undefined,
+    min_score: parsedMinScore && Number.isFinite(parsedMinScore) ? parsedMinScore : undefined,
+    chip: filters.chip || undefined,
+    only_matched_tags: filters.onlyMatchedTags || undefined,
+    include_filtered: filters.includeFiltered || undefined,
     favorites_only: filters.favoritesOnly || undefined,
     sort_by: sortBy,
     sort_order: sortOrder,
@@ -163,6 +174,28 @@ export function FeedPage() {
       setAgentCollectLoading(false);
     }
   }, [addToast, agentCollectLoading, agentName, collectAgent, filters.agentId]);
+
+  const handleRescoreAgent = useCallback(async () => {
+    if (!filters.agentId || agentRescoreLoading) return;
+    setAgentRescoreLoading(true);
+    try {
+      const result = await scoringApi.recalculate(filters.agentId);
+      addToast({
+        title: 'Перескоринг запущен',
+        description: `В очереди на пересчёт для «${agentName ?? 'агента'}»: ${result.articlesQueued} новостей.`,
+        variant: 'success',
+      });
+      window.dispatchEvent(new Event('newsradar:refresh'));
+    } catch (error) {
+      addToast({
+        title: 'Не удалось запустить перескоринг',
+        description: error instanceof Error ? error.message : 'Попробуй ещё раз',
+        variant: 'danger',
+      });
+    } finally {
+      setAgentRescoreLoading(false);
+    }
+  }, [addToast, agentName, agentRescoreLoading, filters.agentId]);
   const selectedArticlesVisible = articles.filter((article) => selectedArticleIds.includes(article.id));
   const hasVisibleSelection = selectedArticlesVisible.length > 0;
   const selectedCount = selectedArticleIds.length;
@@ -375,15 +408,27 @@ export function FeedPage() {
           {/* Кнопка «Собрать» прямо в контексте агента: собирает только его,
               не предлагает выбирать «Все агенты» (это уже есть на дашборде). */}
           {filters.agentId && (
-            <Button
-              size="sm"
-              onClick={handleCollectAgent}
-              loading={agentCollectLoading}
-              title={`Собрать новости для агента «${agentName ?? ''}»`}
-            >
-              <Zap className="h-4 w-4" />
-              Собрать для агента
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleRescoreAgent}
+                loading={agentRescoreLoading}
+                title={`Пересчитать скоринг новостей агента «${agentName ?? ''}»`}
+              >
+                <RefreshCw className="h-4 w-4" />
+                <span className="hidden sm:inline">Перескорить</span>
+              </Button>
+              <Button
+                size="sm"
+                onClick={handleCollectAgent}
+                loading={agentCollectLoading}
+                title={`Собрать новости для агента «${agentName ?? ''}»`}
+              >
+                <Zap className="h-4 w-4" />
+                Собрать для агента
+              </Button>
+            </div>
           )}
         </div>
 

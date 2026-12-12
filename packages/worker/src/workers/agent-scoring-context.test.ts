@@ -62,4 +62,18 @@ describe("buildAgentScoringContext", () => {
       buildAgentScoringContext({ name: "AI", description: null, config: null }).tone
     ).toBe("professional");
   });
+
+  it("reads targetAudience and tagFilterMode from config", () => {
+    const strict = buildAgentScoringContext({
+      name: "ИБ",
+      description: null,
+      config: { targetAudience: "CISO и инженеры SOC", tagFilterMode: "strict" },
+    });
+    expect(strict.targetAudience).toBe("CISO и инженеры SOC");
+    expect(strict.tagFilterMode).toBe("strict");
+
+    const defaultCtx = buildAgentScoringContext({ name: "ИБ", description: null, config: {} });
+    expect(defaultCtx.targetAudience).toBeUndefined();
+    expect(defaultCtx.tagFilterMode).toBe("score");
+  });
 });

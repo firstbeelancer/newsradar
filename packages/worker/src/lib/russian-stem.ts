@@ -83,23 +83,60 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function buildCyrillicWordPattern(word: string): string {
+  if (word.length < MIN_INFLECTED_LENGTH) {
+    return escapeRegex(word);
+  }
+  const stem = russianStem(word);
+  // Fleeting vowel genitive plural on -чка/-шка/-жка nouns («утечка» → «утечек»).
+  if (/[чшж]ка$/.test(word) && word.length >= 5) {
+    const base = word.slice(0, -2);
+    return `(?:кибер)?(?:${escapeRegex(stem)}[\\u0400-\\u04FF]{0,5}|${escapeRegex(base)}ек)`;
+  }
+  return `(?:кибер)?${escapeRegex(stem)}[\\u0400-\\u04FF]{0,5}`;
+}
+
 /**
  * Build the matcher for one agent tag.
  *
- * Cyrillic tags of at least {@link MIN_INFLECTED_LENGTH} characters match their
- * stem plus up to five trailing Cyrillic letters, which covers the case, number
- * and adjective forms a news article actually uses. Everything else — Latin
- * terms, abbreviations, very short tags — keeps strict word-boundary matching.
+ * - Cyrillic tags of at least {@link MIN_INFLECTED_LENGTH} characters (including
+ *   multi-word phrases like «резервное копирование») stem each long Cyrillic word
+ *   and allow up to five trailing Cyrillic letters, plus optional fused «кибер»
+ *   prefix («атака» → «кибератаки») and fleeting-vowel genitive plural («утечек»).
+ * - Regular Latin words of 5+ letters allow common English inflections
+ *   (s/es/ed/ing) so «backup» matches «backups» and «exploit» matches «exploits».
+ * - Short abbreviations (cve, rce, pam, dlp, sdn, бпла, кии) keep strict
+ *   word-boundary matching.
  */
 export function buildKeywordRegex(keyword: string): RegExp {
   const lower = keyword.toLowerCase().trim();
 
+  if (lower === "zero-day" || lower === "zero day" || lower === "0-day") {
+    return new RegExp(`(?<![\\p{L}\\p{N}])(?:zero|0)[\\s-]+day(?![\\p{L}\\p{N}])`, "gu");
+  }
+
   if (isCyrillicKeyword(lower) && lower.length >= MIN_INFLECTED_LENGTH) {
-    const stem = russianStem(lower);
+    const words = lower.split(/\s+/).filter(Boolean);
+    if (words.length > 1) {
+      const phrasePattern = words.map(buildCyrillicWordPattern).join("\\s+");
+      return new RegExp(`(?<![\\p{L}\\p{N}])${phrasePattern}(?![\\p{L}\\p{N}])`, "gu");
+    }
     return new RegExp(
-      `(?<![\\p{L}\\p{N}])${escapeRegex(stem)}[\\u0400-\\u04FF]{0,5}(?![\\p{L}\\p{N}])`,
+      `(?<![\\p{L}\\p{N}])${buildCyrillicWordPattern(lower)}(?![\\p{L}\\p{N}])`,
       "gu"
     );
+  }
+
+  if (/^[a-z]{5,}$/.test(lower)) {
+    return new RegExp(
+      `(?<![\\p{L}\\p{N}])${escapeRegex(lower)}(?:s|es|ed|ing)?(?![\\p{L}\\p{N}])`,
+      "gu"
+    );
+  }
+
+  if (/[\s-]/.test(lower)) {
+    const parts = lower.split(/[\s-]+/).filter(Boolean).map(escapeRegex);
+    return new RegExp(`(?<![\\p{L}\\p{N}])${parts.join("[\\s-]+")}(?![\\p{L}\\p{N}])`, "gu");
   }
 
   return new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(lower)}(?![\\p{L}\\p{N}])`, "gu");

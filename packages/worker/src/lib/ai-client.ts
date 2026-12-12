@@ -31,6 +31,8 @@ export interface AiCompleteOptions {
   process?: "search" | "translation" | "ingest_analysis" | "scoring" | "generation" | "deepsearch";
   temperature?: number;
   maxTokens?: number;
+  /** Optional reasoning effort hint for OpenRouter reasoning-capable models. */
+  reasoningEffort?: "minimal" | "low" | "medium" | "high";
   /**
    * Callback, вызываемый сразу после того, как провайдер и модель резолвятся,
    * но до HTTP-запроса. Используется, чтобы зафиксировать в логах,
@@ -220,7 +222,8 @@ function buildRequestBody(
   messages: AiMessage[],
   temperature: number,
   maxTokens: number,
-  stream: boolean
+  stream: boolean,
+  reasoningEffort?: "minimal" | "low" | "medium" | "high"
 ): unknown {
   if (provider === "anthropic") {
     const systemMsg = messages.find((m) => m.role === "system");
@@ -253,7 +256,7 @@ function buildRequestBody(
   }
 
   // OpenAI / OpenRouter format
-  return {
+  const payload: Record<string, unknown> = {
     model,
     messages: messages.map((m) => ({
       role: m.role,
@@ -263,6 +266,10 @@ function buildRequestBody(
     max_tokens: maxTokens,
     stream,
   };
+  if (provider === "openrouter" && reasoningEffort) {
+    payload.reasoning = { effort: reasoningEffort };
+  }
+  return payload;
 }
 
 function buildUrl(provider: string, baseUrl: string, model: string, stream: boolean): string {
@@ -325,6 +332,7 @@ async function postCompletionRequest(opts: {
   messages: AiMessage[];
   temperature: number;
   maxTokens: number;
+  reasoningEffort?: "minimal" | "low" | "medium" | "high";
   signal: AbortSignal;
   workspaceProvider: boolean;
   requireFullTranslation: boolean;
@@ -337,7 +345,8 @@ async function postCompletionRequest(opts: {
     opts.messages,
     opts.temperature,
     opts.maxTokens,
-    false
+    false,
+    opts.reasoningEffort
   );
 
   const request = opts.workspaceProvider ? fetchPublicProvider : fetch;
@@ -351,6 +360,19 @@ async function postCompletionRequest(opts: {
   if (!response.ok) {
     const errorText = await response.text();
     const trimmedError = errorText.slice(0, 500);
+
+    // Some OpenRouter models reject explicit reasoning parameters with 400.
+    // Retry once without the reasoning hint before treating it as a failure.
+    if (
+      response.status === 400 &&
+      opts.reasoningEffort &&
+      /reasoning/i.test(trimmedError)
+    ) {
+      return postCompletionRequest({
+        ...opts,
+        reasoningEffort: undefined,
+      });
+    }
 
     if (
       shouldRetryOpenRouterWithAuto(
@@ -376,14 +398,20 @@ async function postCompletionRequest(opts: {
     candidates?: Array<{ finishReason?: string }>;
     stop_reason?: string;
   };
-  if (opts.requireFullTranslation &&
-      (data.choices?.[0]?.finish_reason === "length" || data.stop_reason === "max_tokens" ||
-       data.candidates?.[0]?.finishReason === "MAX_TOKENS")) {
+  const truncated =
+    data.choices?.[0]?.finish_reason === "length" ||
+    data.stop_reason === "max_tokens" ||
+    data.candidates?.[0]?.finishReason === "MAX_TOKENS";
+  if (opts.requireFullTranslation && truncated) {
     throw new Error("Ответ переводчика оборвался на лимите длины");
+  }
+  const content = parseNonStreamingResponse(opts.provider, data);
+  if (!content.trim() && truncated) {
+    throw new Error("Ответ AI оборвался на лимите токенов (пустой content)");
   }
   aiTelemetry.lastError = null;
   aiTelemetry.lastSuccessAt = Date.now();
-  return parseNonStreamingResponse(opts.provider, data);
+  return content;
 }
 
 /* ─── Response parsers ─── */
@@ -449,6 +477,7 @@ export async function complete(opts: AiCompleteOptions): Promise<string> {
       messages: opts.messages,
       temperature,
       maxTokens,
+      reasoningEffort: opts.reasoningEffort,
       signal: controller.signal,
       workspaceProvider: source === "workspace-provider",
       requireFullTranslation: opts.process === "translation",

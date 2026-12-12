@@ -79,7 +79,11 @@ export interface ScoreResult {
   chips: string[];
   aiFallbackUsed: boolean;
   aiFallbackReason?: string;
+  aiSkippedReason?: string;
   relevanceCap?: number;
+  isRelevant: boolean;
+  relevanceReason: string;
+  tagFilterMode: "score" | "strict";
   triggeredChips: Array<{
     key: string;
     label: string;
@@ -87,6 +91,21 @@ export interface ScoreResult {
     operator: string;
     pattern: string | null;
   }>;
+}
+
+/**
+ * Extract the JSON object from an LLM reply, tolerating <think> blocks,
+ * markdown code fences, or brief leading/trailing commentary.
+ */
+export function extractJsonObject(raw: string): string {
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const unfenced = withoutThink.replace(/```(?:json)?\s*([\s\S]*?)\s*```/gi, "$1").trim();
+  const start = unfenced.indexOf("{");
+  const end = unfenced.lastIndexOf("}");
+  if (start !== -1 && end > start) {
+    return unfenced.slice(start, end + 1);
+  }
+  return unfenced;
 }
 
 /* ─── 1. AI Scoring (5 criteria) ─── */
@@ -108,15 +127,17 @@ export async function scoreWithAI(
   workspaceId: string,
   agentTopic?: string,
   agentTone?: string,
-  logger?: Logger
+  logger?: Logger,
+  targetAudience?: string
 ): Promise<{ scores: AIScores; fallbackUsed: boolean; fallbackReason?: string }> {
   const topic = agentTopic ?? "news and current events";
   const tone = agentTone ?? "professional";
   const body = buildScoringBody(description, content);
+  const audienceLine = targetAudience ? `\nTarget audience: ${targetAudience}` : "";
 
-  const systemPrompt = `You are a news scoring assistant for the "${topic}" channel (tone: ${tone}).
+  const systemPrompt = `You are a news scoring assistant for the "${topic}" channel (tone: ${tone}).${audienceLine}
 
-Your job is to score one news article against 5 criteria, each 0–100:
+Your job is to score one news article against 5 criteria, each integer 0–100:
 1. relevance — how well it matches the topic "${topic}" and its audience
 2. novelty — how fresh; does it repeat old news
 3. hype — potential for discussion, shares, interest
@@ -124,12 +145,11 @@ Your job is to score one news article against 5 criteria, each 0–100:
 5. local — how relevant for a Russian-speaking audience
 
 Hard rules for relevance:
-- If NONE of the channel tags/topics appear in the article (title or body), relevance MUST be 0–15. Off-topic news is off-topic even if the article is interesting.
-- If only 1 tag/topic matches tangentially (e.g. the article mentions "AI" but the channel is "DevOps & infrastructure"), relevance MUST be ≤ 35.
-- If 2–3 tags/topics match, relevance 40–70.
-- If the article is squarely on the channel's main topic AND matches several tags, relevance 75–100.
-- The word "agent" alone (in "AI agent", "user agent", "AgentLoop" etc.) does NOT make an article relevant to a DevOps / infrastructure channel. You must verify the *kind* of agent (AI/software agent vs ops/infrastructure automation agent).
-- A high relevance for a slightly interesting off-topic article is worse than a low relevance for an on-topic one. The channel owner has explicitly tagged what they want; respect that.
+- If the article is off-topic and NONE of the channel tags/topics apply (title or body), relevance MUST be 0–15. Off-topic news is off-topic even if the article is interesting.
+- If only 1 tag/topic matches tangentially or superficially (for example an unrelated word overlap like "AI agent" vs infrastructure agent), relevance MUST be <= 35.
+- If the article matches the channel theme and 2–3 tags/topics, relevance 45–75.
+- If the article is squarely on the channel's main topic AND matches several tags or addresses its core audience, relevance 75–100.
+- A high relevance for an off-topic article is worse than a low relevance for an on-topic one. Respect the channel owner's explicit topic and tags.
 
 Respond with ONLY a JSON object and nothing else, no prose, no markdown:
 {"relevance":N,"novelty":N,"hype":N,"practical":N,"local":N}
@@ -152,7 +172,12 @@ Score this article. JSON only.`;
       workspaceId,
       process: "scoring",
       temperature: 0.1,
-      maxTokens: 80,
+      // Reasoning-mandatory models (e.g. meta/muse-ember-1.1:free on OpenRouter)
+      // spend ~100–250 reasoning tokens before emitting the JSON object. With 80
+      // tokens they hit finish_reason=length and returned content=null, forcing
+      // 100% fallback to constant 50s. Non-reasoning models stop right after '}'.
+      maxTokens: 1024,
+      reasoningEffort: "minimal",
       onProviderResolved: (info) => {
         logger?.info(
           {
@@ -168,7 +193,7 @@ Score this article. JSON only.`;
     });
 
     // Parse JSON from response
-    const cleaned = response.trim().replace(/```json\s*|\s*```/g, "");
+    const cleaned = extractJsonObject(response);
     const parsed = JSON.parse(cleaned);
 
     return {
@@ -269,23 +294,33 @@ export function analyzeKeywordMatch(
   title: string,
   description: string,
   content: string,
-  keywords: string[]
+  keywords: string[],
+  originalTitle?: string | null,
+  originalDescription?: string | null
 ): KeywordMatchStats {
   const normalizedKeywords = normalizeKeywords(keywords);
   if (!normalizedKeywords.length) {
     return { score: 50, matchedCount: 0, totalKeywords: 0, matchedKeywords: [] };
   }
 
-  const text = `${title} ${buildScoringBody(description, content)}`.toLowerCase();
+  const titleText = `${title} ${originalTitle ?? ""}`.toLowerCase();
+  const originalBody = cleanArticleText(originalDescription ?? "");
+  const text = `${titleText} ${buildScoringBody(description, content)} ${originalBody}`.toLowerCase();
   let matchedCount = 0;
+  let hasTitleHit = false;
   const matchedKeywords: string[] = [];
 
   for (const lowerKeyword of normalizedKeywords) {
     const regex = buildKeywordRegex(lowerKeyword);
-    const matches = text.match(regex);
-    if (matches && matches.length > 0) {
+    if (regex.test(text)) {
       matchedCount++;
       matchedKeywords.push(lowerKeyword);
+      if (!hasTitleHit) {
+        regex.lastIndex = 0;
+        if (regex.test(titleText)) {
+          hasTitleHit = true;
+        }
+      }
     }
   }
 
@@ -293,9 +328,14 @@ export function analyzeKeywordMatch(
     return { score: 0, matchedCount, totalKeywords: normalizedKeywords.length, matchedKeywords };
   }
 
-  const matchRatio = matchedCount / normalizedKeywords.length;
+  // Saturating scale: an agent with 43 tags should NOT penalize a great article
+  // that matches 4–5 tags (previously 5/43 gave only 43/100). Matching 4 distinct
+  // tags (or all configured tags if fewer than 4) reaches full keyword coverage.
+  const effectiveTarget = Math.min(normalizedKeywords.length, 4);
+  const coverage = Math.min(1, matchedCount / effectiveTarget);
+  const titleBonus = hasTitleHit ? 10 : 0;
   return {
-    score: Math.min(100, Math.round(35 + matchRatio * 65)),
+    score: Math.min(100, Math.round(40 + coverage * 50 + titleBonus)),
     matchedCount,
     totalKeywords: normalizedKeywords.length,
     matchedKeywords,
@@ -451,7 +491,30 @@ function splitChipPattern(pattern: string | null): string[] {
     .filter(Boolean);
 }
 
-function matchesChipFilter(
+function escapeChipRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function textMatchesChipTerm(text: string, rawTerm: string): boolean {
+  const term = rawTerm.trim().toLowerCase();
+  if (!term) return false;
+
+  // Single-word patterns: require full word boundaries for short terms (<= 3 chars,
+  // e.g. «как» must match «Как настроить», NOT «какие» / «никак») and word-start
+  // boundary for stem prefixes (>= 4 chars, e.g. «пошагов» matches «пошаговый»).
+  if (/^[\p{L}\p{N}]+$/u.test(term)) {
+    const escaped = escapeChipRegex(term);
+    const pattern =
+      term.length <= 3
+        ? `(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`
+        : `(?<![\\p{L}\\p{N}])${escaped}`;
+    return new RegExp(pattern, "u").test(text);
+  }
+
+  return text.includes(term);
+}
+
+export function matchesChipFilter(
   filter: ChipFilterRow,
   text: string,
   title: string,
@@ -463,9 +526,9 @@ function matchesChipFilter(
 
   switch (filter.operator) {
     case "contains":
-      return values.some((value) => text.includes(value.toLowerCase()));
+      return values.some((value) => textMatchesChipTerm(text, value));
     case "not_contains":
-      return values.length > 0 && values.every((value) => !text.includes(value.toLowerCase()));
+      return values.length > 0 && values.every((value) => !textMatchesChipTerm(text, value));
     case "equals":
       return pattern.length > 0 && title === pattern.toLowerCase();
     case "starts_with":
@@ -478,7 +541,7 @@ function matchesChipFilter(
         return false;
       }
     case "in":
-      return values.some((value) => value.toLowerCase() === title || text.includes(value.toLowerCase()));
+      return values.some((value) => value.toLowerCase() === title || textMatchesChipTerm(text, value));
     case "gt":
       return baseScore > parseDecimal(filter.pattern);
     case "gte":
@@ -523,6 +586,8 @@ async function resolveChipScoring(
     title: string;
     description: string | null;
     content: string | null;
+    originalTitle?: string | null;
+    originalDescription?: string | null;
     publishedAt: Date | null;
   },
   baseScore: number,
@@ -541,8 +606,8 @@ async function resolveChipScoring(
 
   if (activeFilters.length === 0) {
     const fallbackChips = await determineChips(
-      article.title,
-      article.description ?? "",
+      `${article.title} ${article.originalTitle ?? ""}`,
+      `${article.description ?? ""} ${article.originalDescription ?? ""}`,
       sourceTrustScore
     );
 
@@ -560,7 +625,8 @@ async function resolveChipScoring(
   }
 
   const normalizedTitle = article.title.toLowerCase();
-  const normalizedText = `${article.title} ${buildScoringBody(article.description ?? "", article.content ?? "")}`.toLowerCase();
+  const originalBody = cleanArticleText(article.originalDescription ?? "");
+  const normalizedText = `${article.title} ${article.originalTitle ?? ""} ${buildScoringBody(article.description ?? "", article.content ?? "")} ${originalBody}`.toLowerCase();
   const triggeredChips = activeFilters
     .filter((filter) => matchesChipFilter(filter, normalizedText, normalizedTitle, baseScore, ageDays))
     .map((filter) => ({
@@ -639,6 +705,8 @@ export async function scoreArticle(
     workspaceId: string;
     agentTopic?: string;
     agentTone?: string;
+    targetAudience?: string;
+    tagFilterMode?: "score" | "strict";
     keywords?: string[];
     weights?: AIWeights;
     logger?: Logger;
@@ -649,6 +717,8 @@ export async function scoreArticle(
       title: articles.title,
       description: articles.description,
       content: articles.content,
+      originalTitle: articles.originalTitle,
+      originalDescription: articles.originalDescription,
       publishedAt: articles.publishedAt,
       sourceId: articles.sourceId,
       agentId: articles.agentId,
@@ -664,38 +734,64 @@ export async function scoreArticle(
 
   // Load agent weights if not provided
   const weights = options.weights ?? (await loadAgentWeights(article.agentId));
+  const tagFilterMode = options.tagFilterMode ?? "score";
 
   // Resolve keywords
   const keywords =
     options.keywords ??
     (options.agentTopic ? extractKeywords(options.agentTopic) : []);
 
-  // Run scoring in parallel
-  const [{ scores: aiScores, fallbackUsed: aiFallbackUsed, fallbackReason: aiFallbackReason }, sourceTrustScore] = await Promise.all([
-    scoreWithAI(
-      article.title,
-      article.description ?? "",
-      article.content ?? "",
-      options.workspaceId,
-      options.agentTopic,
-      options.agentTone,
-      options.logger
-    ),
-    scoreSourceTrust(article.sourceId),
-  ]);
-
+  // Run local keyword matching FIRST (against both Russian translation & original
+  // English text). In strict tag-filter mode, articles with 0 matched tags don't
+  // waste an AI scoring call.
   const keywordStats = analyzeKeywordMatch(
     article.title,
     article.description ?? "",
     article.content ?? "",
-    keywords
+    keywords,
+    article.originalTitle,
+    article.originalDescription
   );
   const keywordScore = keywordStats.score;
-
   const freshnessScore = scoreFreshness(article.publishedAt);
 
+  const skipAiForStrictMiss =
+    tagFilterMode === "strict" &&
+    keywordStats.totalKeywords > 0 &&
+    keywordStats.matchedCount === 0;
+
+  let aiScores: AIScores;
+  let aiFallbackUsed = false;
+  let aiFallbackReason: string | undefined;
+  let aiSkippedReason: string | undefined;
+  let sourceTrustScore: number;
+
+  if (skipAiForStrictMiss) {
+    aiScores = { relevance: 0, novelty: 0, hype: 0, practical: 0, local: 0 };
+    aiSkippedReason = "strict_tag_filter_no_match";
+    sourceTrustScore = await scoreSourceTrust(article.sourceId);
+  } else {
+    const [aiResult, trust] = await Promise.all([
+      scoreWithAI(
+        article.title,
+        article.description ?? "",
+        article.content ?? "",
+        options.workspaceId,
+        options.agentTopic,
+        options.agentTone,
+        options.logger,
+        options.targetAudience
+      ),
+      scoreSourceTrust(article.sourceId),
+    ]);
+    aiScores = aiResult.scores;
+    aiFallbackUsed = aiResult.fallbackUsed;
+    aiFallbackReason = aiResult.fallbackReason;
+    sourceTrustScore = trust;
+  }
+
   // AI composite from 5 criteria
-  const aiScore = calculateAIScore(aiScores, weights);
+  const aiScore = skipAiForStrictMiss ? 0 : calculateAIScore(aiScores, weights);
 
   const baseScore = calculateHybridScore(
     aiScore,
@@ -710,28 +806,54 @@ export async function scoreArticle(
       title: article.title,
       description: article.description,
       content: article.content,
+      originalTitle: article.originalTitle,
+      originalDescription: article.originalDescription,
       publishedAt: article.publishedAt,
     },
     baseScore,
     sourceTrustScore
   );
 
-  // Hard cap: if the agent has explicit keywords and NONE of them match the
-  // article, the article is off-topic for this agent. We cap the final weighted
-  // score to keep such articles out of the top of the feed.
-  //
-  // Tiered by how strict we want to be:
-  //   - totalKeywords >= 5 and 0 matches → cap 20 (the agent has a clear theme)
-  //   - totalKeywords >= 2 and 0 matches → cap 35 (smaller tag set, allow more wiggle)
-  //   - 1 tag and 0 matches               → cap 50 (very thin tag set)
-  //   - 0 tags                            → no cap (backfill keyword extraction may be noisy)
-  //
-  // Это закрывает ситуацию, когда AI стаставит relevance 75+ на чуждой теме
-  // (например, «AI agent» в ленте DevOps-агента), и статья проходит в топ.
-  const relevanceCap = computeRelevanceCap(
+  // Relevance cap & explicit isRelevant verdict:
+  // - Strict mode with 0 tag matches → hard cap 20, isRelevant = false.
+  // - Score mode with 0 tag matches:
+  //     * If AI succeeded and rated relevance >= 75 (genuinely on-topic article
+  //       using synonyms like «бэкдор» / «взлом» not in tags) → soft cap 55,
+  //       still below tag-matched articles (65–95) but above off-topic (<= 20).
+  //     * Otherwise → tiered hard cap (20 / 35 / 50), isRelevant = false.
+  const baseCap = computeRelevanceCap(
     keywordStats.totalKeywords,
     keywordStats.matchedCount,
   );
+
+  let relevanceCap = baseCap;
+  let isRelevant = true;
+  let relevanceReason = "";
+
+  if (skipAiForStrictMiss) {
+    relevanceCap = 20;
+    isRelevant = false;
+    relevanceReason = "Нет совпадений с тегами агента (строгий режим)";
+  } else if (keywordStats.totalKeywords > 0 && keywordStats.matchedCount === 0) {
+    if (!aiFallbackUsed && aiScores.relevance >= 75 && tagFilterMode !== "strict") {
+      relevanceCap = 55;
+      isRelevant = true;
+      relevanceReason = `Релевантно по AI (${aiScores.relevance}/100), но точные теги не совпали`;
+    } else {
+      relevanceCap = baseCap;
+      isRelevant = false;
+      relevanceReason = "Нет совпадений по тегам агента";
+    }
+  } else if (keywordStats.matchedCount > 0) {
+    isRelevant = true;
+    const previewTags = keywordStats.matchedKeywords.slice(0, 5).join(", ");
+    relevanceReason = `Совпали теги: ${previewTags}`;
+  } else {
+    isRelevant = aiFallbackUsed ? true : aiScores.relevance >= 40;
+    relevanceReason = isRelevant
+      ? "Оценено по теме агента"
+      : `Низкая релевантность по AI (${aiScores.relevance}/100)`;
+  }
 
   const uncappedWeightedScore = clampScore(baseScore + chipModifierTotal);
   const weightedScore = relevanceCap === undefined
@@ -758,7 +880,11 @@ export async function scoreArticle(
     chips,
     aiFallbackUsed,
     aiFallbackReason,
+    aiSkippedReason,
     relevanceCap,
+    isRelevant,
+    relevanceReason,
+    tagFilterMode,
     triggeredChips,
   };
 }
