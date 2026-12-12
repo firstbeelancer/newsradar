@@ -9,6 +9,33 @@
  */
 
 import { cleanArticleText, stripEditorialTitlePrefix } from "./text-cleaner.js";
+import { setTimeout as wait } from "node:timers/promises";
+
+// The feed and manual translation workers share a single outbound IP.
+// Space requests across both queues, including parallel title/body calls.
+let gtxTail = Promise.resolve();
+let nextRequestAt = 0;
+const aiPausedUntil = new Map<string, number>();
+
+async function pacedRequest(url: URL) {
+  const result = gtxTail.then(async () => {
+    const delay = nextRequestAt - Date.now();
+    if (delay > 0) await wait(delay);
+    nextRequestAt = Date.now() + 1_200;
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(20_000),
+      headers: { "User-Agent": "NewsRadar/1.0", Accept: "application/json" },
+    });
+    if (response.status === 429) {
+      const value = response.headers.get("retry-after");
+      const retry = value && /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value || "") - Date.now();
+      nextRequestAt = Date.now() + Math.max(60_000, Math.min(retry || 0, 600_000));
+    }
+    return response;
+  });
+  gtxTail = result.then(() => {}, () => {});
+  return result;
+}
 
 /**
  * Quick heuristic language detection.
@@ -193,12 +220,7 @@ async function translateChunkViaGoogleGtx(
   url.searchParams.set("dt", "t");
   url.searchParams.set("q", text);
 
-  const response = await fetch(url, {
-    headers: {
-      "User-Agent": "Mozilla/5.0 NewsRadar/translation-fallback",
-      Accept: "application/json,text/plain,*/*",
-    },
-  });
+  const response = await pacedRequest(url);
 
   if (!response.ok) {
     throw new Error(`Google GTX fallback error ${response.status}: ${response.statusText}`);
@@ -392,38 +414,58 @@ export async function translateToRussian(
     return text;
   }
 
-  const truncated = text.slice(0, 8_000);
+  // Manual translations must include every chunk, including text beyond 8k.
+  if (text.length > 4_000) {
+    const parts: string[] = [];
+    for (const chunk of splitForTranslation(text, 4_000)) {
+      parts.push(await translateToRussian(chunk, detectedLang, workspaceId));
+    }
+    return parts.join("\n\n");
+  }
   const systemPrompt = `You are a professional translator. Translate the following text from ${detectedLang.toUpperCase()} to Russian (RU). Preserve the original meaning, tone, and formatting. Respond with ONLY the translated Russian text. Do not include reasoning, notes, XML tags, or English commentary.`;
 
-  try {
-    const { complete } = await import("./ai-client.js");
-    const result = await complete({
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: truncated },
-      ],
-      workspaceId,
-      process: "translation",
-      temperature: 0.2,
-      maxTokens: 4_000,
-    });
+  const key = workspaceId ?? "platform";
+  let primary = "Основной перевод временно недоступен";
+  if ((aiPausedUntil.get(key) || 0) <= Date.now()) {
+    try {
+      const { complete } = await import("./ai-client.js");
+      const result = await complete({
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: text },
+        ],
+        workspaceId,
+        process: "translation",
+        temperature: 0.2,
+        maxTokens: 4_000,
+      });
 
-    const cleaned = sanitizeTranslationOutput(result);
-    if (cleaned && looksLikeRussian(cleaned)) {
-      return cleaned;
+      const cleaned = sanitizeTranslationOutput(result);
+      if (cleaned && looksLikeRussian(cleaned) && cleaned.length >= text.length * 0.35) {
+        aiPausedUntil.delete(key);
+        return cleaned;
+      }
+      primary = "Модель не вернула корректный перевод";
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      const status = message.match(/\b[45]\d\d\b/)?.[0];
+      if (status) primary += " (HTTP " + status + ")";
+      if (/лимит запросов|отвечает нестабильно|\b(429|5\d\d)\b|aborted/i.test(message)) {
+        aiPausedUntil.set(key, Date.now() + 60_000);
+      }
     }
-
-    // AI returned garbage / English reasoning — fall through to GTX.
-  } catch {
-    // fall through to GTX
   }
 
-  const fallback = await translateViaGoogleGtx(truncated, detectedLang);
-  const cleanedFallback = sanitizeTranslationOutput(fallback);
-  if (!cleanedFallback) {
-    throw new Error("Translation failed: empty result after sanitize");
+  try {
+    const fallback = sanitizeTranslationOutput(await translateViaGoogleGtx(text, detectedLang));
+    if (!looksLikeRussian(fallback) || fallback.length < text.length * 0.35) {
+      throw new Error("Неполный ответ переводчика");
+    }
+    return fallback;
+  } catch (error) {
+    const status = String(error).match(/error (\d{3})/)?.[1];
+    throw new Error(primary + ". Резервный перевод не удался" + (status ? " (HTTP " + status + ")" : ""));
   }
-  return cleanedFallback;
 }
 
 /**
@@ -527,7 +569,7 @@ export async function translateArticle(
     }
   }
 
-  const translatedSummary = safeTranslatedBody
+  const translatedSummary = safeTranslatedBody && (aiPausedUntil.get(workspaceId ?? "platform") || 0) <= Date.now()
     ? await summarizeToRussian(safeTranslatedBody, safeTranslatedTitle, workspaceId)
     : "";
   const fallbackPreview = buildTitleOnlyPreview(safeTranslatedTitle);

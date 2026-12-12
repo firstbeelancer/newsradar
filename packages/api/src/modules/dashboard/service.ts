@@ -1,6 +1,6 @@
-import { and, count, desc, eq, gte, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
-import { agents, articles, operationLogs, workspaces, agentSources, sources } from "../../db/schema.js";
+import { agents, articles, articleFullTranslations, operationLogs, workspaces, agentSources, sources } from "../../db/schema.js";
 import { AppError } from "../../middleware/error-handler.js";
 import { deduplicateCollectionSources, type CollectionSourceRef } from "./collection-sources.js";
 import {
@@ -252,6 +252,17 @@ export async function collectAllAgents(params: { userId: string; workspaceId: st
 export async function getPipelineStatus(params: { userId: string; workspaceId: string }) {
   await assertWorkspaceOwner(params);
 
+  // Counts are scoped to this workspace, independent of the global BullMQ history.
+  const [feed] = await db.select({
+    done: sql<number>`count(*) filter (where not needs_translation and original_title is not null and translation_error is null and language = 'ru')::int`,
+    failed: sql<number>`count(*) filter (where not needs_translation and translation_error is not null)::int`,
+    retrying: sql<number>`count(*) filter (where needs_translation and translation_error is not null)::int`,
+  }).from(articles).where(and(eq(articles.workspaceId, params.workspaceId),
+    ne(articles.status, "deduped"), sql`${articles.createdAt} >= now() - interval '72 hours'`));
+  const [manual] = await db.select({ count: count() }).from(articleFullTranslations)
+    .where(and(eq(articleFullTranslations.workspaceId, params.workspaceId),
+      eq(articleFullTranslations.userId, params.userId), inArray(articleFullTranslations.status, ["pending", "running"])));
+
   const [needsTranslationRows] = await db
     .select({ count: count(articles.id) })
     .from(articles)
@@ -326,7 +337,7 @@ export async function getPipelineStatus(params: { userId: string; workspaceId: s
   const scoreQ = queues["score-article-v2"] ?? queues.score ?? { waiting: 0, active: 0, delayed: 0, failed: 0 };
   const ingestQ = queues["ingest-analysis-v2"] ?? queues["ingest-analysis"] ?? { waiting: 0, active: 0, delayed: 0, failed: 0 };
 
-  const translateLive = (translateQ.active ?? 0) + (translateQ.waiting ?? 0);
+  const translateLive = Math.min(translating, translateQ.active + translateQ.waiting + translateQ.delayed);
   const ingestLive = (ingestQ.active ?? 0) + (ingestQ.waiting ?? 0);
   const scoreLive = (scoreQ.active ?? 0) + (scoreQ.waiting ?? 0);
 
@@ -351,6 +362,7 @@ export async function getPipelineStatus(params: { userId: string; workspaceId: s
   const activeOperationsFresh = Number(freshRunningOps?.count ?? 0);
 
   const isBusy =
+    manual.count > 0 ||
     translateLive > 0 ||
     ingestLive > 0 ||
     scoreLive > 0 ||
@@ -358,6 +370,8 @@ export async function getPipelineStatus(params: { userId: string; workspaceId: s
 
   return {
     translating: translateLive,
+    full_translating: manual.count,
+    feed_translations: feed,
     translatingBacklog: translating,
     translatingStuck,
     fetchedPending,
@@ -415,53 +429,15 @@ export async function retryStuckPipeline(params: { userId: string; workspaceId: 
     )
     .returning({ id: articles.id });
 
-  // A manual retry is an explicit user decision, so it also revives articles the
-  // worker had given up on after MAX_TRANSLATION_ATTEMPTS. Resetting the counter
-  // here is what makes the "Перезапустить" button a real escape hatch rather than
-  // a no-op once the automatic budget is spent.
-  const failedTranslations = await db
-    .update(articles)
-    .set({
-      needsTranslation: true,
-      status: "fetched",
-      translationAttempts: 0,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(articles.workspaceId, params.workspaceId),
-        eq(articles.needsTranslation, false),
-        isNotNull(articles.translationError),
-        gte(articles.translationAttempts, 1)
-      )
-    )
-    .returning({ id: articles.id });
-
   const needsTranslate = await db
     .select({ id: articles.id })
     .from(articles)
-    .where(
-      and(
-        eq(articles.workspaceId, params.workspaceId),
-        eq(articles.needsTranslation, true),
-        inArray(articles.status, ["new", "fetched", "translated"])
-      )
-    )
-    .limit(80);
-
-  // Clear the counter for the rest of the backlog too, so the automatic
-  // heartbeat requeue picks them up again after this manual kick.
-  if (needsTranslate.length > 0) {
-    await db
-      .update(articles)
-      .set({ translationAttempts: 0, updatedAt: new Date() })
-      .where(
-        inArray(
-          articles.id,
-          needsTranslate.map((row) => row.id)
-        )
-      );
-  }
+    .where(and(
+      eq(articles.workspaceId, params.workspaceId),
+      eq(articles.needsTranslation, true),
+      inArray(articles.status, ["new", "fetched", "translated"]),
+      sql`${articles.updatedAt} < now() - interval '10 minutes'`
+    )).limit(80);
 
   const stuckTranslated = await db
     .select({ id: articles.id })
@@ -481,6 +457,8 @@ export async function retryStuckPipeline(params: { userId: string; workspaceId: 
   const errors: string[] = [];
 
   for (const row of needsTranslate) {
+    const original = await translateQueue.getJob(`retry-feed-${row.id}`) ?? await translateQueue.getJob(`translate-${row.id}`);
+    if (original && ["active", "waiting", "delayed", "prioritized"].includes(await original.getState())) continue;
     const jobId = `manual-retranslate-${row.id}-${stamp}`;
     try {
       await translateQueue.add(
@@ -541,6 +519,7 @@ export async function retryStuckPipeline(params: { userId: string; workspaceId: 
         eq(operationLogs.userId, params.userId),
         eq(operationLogs.workspaceId, params.workspaceId),
         inArray(operationLogs.status, ["running", "pending"]),
+        ne(operationLogs.operationType, "full_translation"),
         sql`COALESCE(${operationLogs.startedAt}, ${operationLogs.createdAt}) < NOW() - INTERVAL '30 minutes'`
       )
     );
@@ -551,7 +530,6 @@ export async function retryStuckPipeline(params: { userId: string; workspaceId: 
     scoreQueued,
     totalQueued: translateQueued + ingestQueued + scoreQueued,
     dedupedCleared: clearedTerminalDuplicates.length,
-    failedTranslationsRevived: failedTranslations.length,
     candidates: {
       translate: needsTranslate.length,
       ingest: stuckTranslated.length,
@@ -565,4 +543,32 @@ export async function retryStuckPipeline(params: { userId: string; workspaceId: 
           ? `Исправлено: снят ложный флаг перевода у дублей — ${clearedTerminalDuplicates.length}`
           : "Нечего перезапускать — backlog пуст",
   };
+}
+
+// Retry only failed previews. Never restart collection, scoring or manual full translations.
+export async function retryFeedTranslations(params: { userId: string; workspaceId: string }) {
+  await assertWorkspaceOwner(params);
+  const queue = getTranslateQueue();
+  const rows = await db.update(articles)
+    .set({ needsTranslation: true, status: "fetched", translationAttempts: 0, updatedAt: new Date() })
+    .where(and(
+      eq(articles.workspaceId, params.workspaceId),
+      eq(articles.needsTranslation, false),
+      isNotNull(articles.translationError),
+      inArray(articles.status, ["translated", "analyzed", "scored"]),
+      sql`${articles.createdAt} >= now() - interval '72 hours'`
+    )).returning({ id: articles.id });
+
+  if (rows.length) {
+    // If Redis drops the connection, heartbeat recovers the pending rows.
+    await queue.addBulk(rows.map(({ id }) => ({
+      name: "retry-feed-translation",
+      data: { articleId: id, force: true },
+      opts: {
+        jobId: "retry-feed-" + id, attempts: 5, backoff: { type: "exponential", delay: 30_000 },
+        removeOnComplete: true, removeOnFail: true,
+      },
+    })));
+  }
+  return { queued: rows.length };
 }

@@ -7,7 +7,7 @@
 import { createHash } from "crypto";
 import { db } from "../db/index.js";
 import { articles } from "../db/schema.js";
-import { eq, sql, and, ne } from "drizzle-orm";
+import { eq, sql, and, ne, or } from "drizzle-orm";
 
 /* ─── Raw dedup: MD5 hash ─── */
 
@@ -83,8 +83,21 @@ export async function checkRawDedup(
   url: string,
   title: string,
   guid?: string | null,
-  agentId?: string
+  agentId?: string,
+  sourceId?: string
 ): Promise<{ isDuplicate: boolean; hash: string; existingId?: string }> {
+  // A recovered publisher can switch from Google links to HTML and back
+  // to a feed whose GUID differs from the canonical article URL.
+  if (agentId && sourceId) {
+    const [existing] = await db.select({ id: articles.id }).from(articles).where(and(
+      eq(articles.agentId, agentId), eq(articles.sourceId, sourceId),
+      or(eq(articles.link, url), and(
+        sql`(${articles.link} like 'https://news.google.com/%' OR ${url} like 'https://news.google.com/%')`,
+        sql`coalesce(${articles.originalTitle}, ${articles.title}) = ${title}`
+      ))
+    )).limit(1);
+    if (existing) return { isDuplicate: true, hash: computeRawHash(url, title), existingId: existing.id };
+  }
   // Prefer GUID-based dedup if available
   if (guid && guid.trim().length > 0) {
     const guidHash = computeGuidHash(guid);

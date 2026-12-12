@@ -6,6 +6,8 @@ export type CollectionResultRow = {
   new?: unknown;
   duplicates?: unknown;
   error?: unknown;
+  method?: unknown;
+  reason?: unknown;
 };
 
 export type CollectionSourceSummary = {
@@ -16,6 +18,8 @@ export type CollectionSourceSummary = {
   new: number;
   duplicates: number;
   error?: string;
+  method?: string;
+  reason?: string;
   attempts: number;
 };
 
@@ -52,6 +56,8 @@ export function summarizeCollectionResults(rows: CollectionResultRow[]): Collect
         sourceId,
         sourceName,
         status: "success",
+        ...(typeof row.method === "string" ? { method: row.method } : {}),
+        ...(typeof row.reason === "string" ? { reason: row.reason } : {}),
         fetched: toNumber(row.fetched),
         new: toNumber(row.new),
         duplicates: toNumber(row.duplicates),

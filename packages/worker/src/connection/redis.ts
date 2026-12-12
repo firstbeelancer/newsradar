@@ -73,8 +73,8 @@ export const rawDedupQueue = new Queue(RAW_DEDUP_QUEUE_NAME, {
 export const translateQueue = new Queue(TRANSLATE_QUEUE_NAME, {
   connection: redis,
   defaultJobOptions: {
-    attempts: 3,
-    backoff: { type: "exponential", delay: 2_000 },
+    attempts: 5,
+    backoff: { type: "exponential", delay: 30_000 },
     removeOnComplete: { count: 100 },
     removeOnFail: { count: 50 },
   },

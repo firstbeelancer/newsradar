@@ -330,8 +330,10 @@ export function FeedPage() {
   const handleRetranslate = useCallback(async (article: Article) => {
     try {
       await articlesApi.retranslate(article.id);
+      window.dispatchEvent(new Event('newsradar:refresh'));
+      void queryClient.invalidateQueries({ queryKey: ['history', 'full-translations'] });
       addToast({
-        title: 'Полный перевод запущен',
+        title: 'Полный перевод в очереди',
         description: `«${article.title.slice(0, 60)}…» появится в История → Переводы.`,
         variant: 'success',
       });
@@ -342,7 +344,7 @@ export function FeedPage() {
         variant: 'danger',
       });
     }
-  }, [addToast]);
+  }, [addToast, queryClient]);
 
   return (
     <div className="space-y-6">

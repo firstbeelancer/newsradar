@@ -11,9 +11,7 @@ import { db } from "../db/index.js";
 import { articles } from "../db/schema.js";
 import { eq } from "drizzle-orm";
 import {
-  buildTitleOnlyPreview,
   detectLanguage,
-  ensureRussianHeadline,
   translateArticle,
 } from "../lib/translator.js";
 import { fetchArticleText } from "../lib/article-extractor.js";
@@ -67,6 +65,8 @@ export async function processTranslate(
       originalDescription: articles.originalDescription,
       language: articles.language,
       translationAttempts: articles.translationAttempts,
+      needsTranslation: articles.needsTranslation,
+      translationError: articles.translationError,
     })
     .from(articles)
     .where(eq(articles.id, articleId))
@@ -77,14 +77,18 @@ export async function processTranslate(
     throw new Error(`Article not found: ${articleId}`);
   }
 
-  // Detect language from content
-  const sourceTitle = force ? article.originalTitle ?? article.title : article.title;
-  const sourceDescription = force ? article.originalDescription ?? article.description : article.description;
-  const sourceContent = force && article.language === "ru"
-    ? article.originalDescription ?? ""
-    : article.content ?? (force ? await fetchArticleText(article.link) : "");
+  // A heartbeat job can outlive a successful queue retry. Do not overwrite it.
+  if (!article.needsTranslation) return { translated: false, originalLanguage: article.language };
+  const retry = force || !!article.translationError || !!article.translationAttempts;
+  const sourceTitle = article.originalTitle || article.title;
+  const sourceDescription = article.originalDescription ?? (retry && article.originalTitle ? "" : article.description);
+  let sourceContent = retry && article.language === "ru" && article.originalTitle
+    ? "" : article.content || "";
+  if (retry && !sourceDescription && !sourceContent && !article.link.startsWith("https://news.google.com/")) {
+    sourceContent = await fetchArticleText(article.link);
+  }
   const titleLang = detectLanguage(sourceTitle);
-  const sourceBody = sourceDescription ?? sourceContent;
+  const sourceBody = sourceDescription || sourceContent;
   const bodyLang = sourceBody ? detectLanguage(sourceBody) : "ru";
   const detectedLang = titleLang === "ru"
     ? bodyLang
@@ -101,6 +105,8 @@ export async function processTranslate(
       .set({
         language: "ru",
         detectedLang: "ru",
+        translationError: null,
+        translationAttempts: 0,
         needsTranslation: false,
         status: "translated",
         updatedAt: new Date(),
@@ -110,7 +116,7 @@ export async function processTranslate(
     await ingestAnalysisQueue.add(
       `ingest-analysis-${articleId}`,
       { articleId },
-      { jobId: `ingest-analysis-${articleId}` }
+      { jobId: `ingest-analysis-${articleId}-${job.id}` }
     );
 
     logger.debug({ articleId }, "Article is already Russian, skipping translation");
@@ -119,77 +125,38 @@ export async function processTranslate(
 
   // Save original fields before translation
   const originalTitle = article.originalTitle ?? article.title;
-  const originalDescription = article.originalDescription ?? article.description;
+  const originalDescription = sourceDescription || null;
 
   // Translate to Russian
   logger.info({ articleId, from: detectedLang }, "Translating article to Russian");
 
+  let translated: Awaited<ReturnType<typeof translateArticle>>;
   try {
-    const translated = await translateArticle(
+    translated = await translateArticle(
       sourceTitle,
       sourceDescription ?? undefined,
       sourceContent ?? undefined,
       article.workspaceId
     );
 
-    await db
-      .update(articles)
-      .set({
-        title: translated.title,
-        description: translated.description,
-        content: translated.content || null,
-        aiSummary: translated.aiSummary || translated.description || null,
-        originalTitle: originalTitle,
-        originalDescription: originalDescription,
-        language: "ru",
-        detectedLang: detectedLang,
-        needsTranslation: false,
-        status: "translated",
-        translationAttempts: 0,
-        translationError: translated.degraded ? translated.degradedReason ?? null : null,
-        updatedAt: new Date(),
-      })
-      .where(eq(articles.id, articleId));
-
-    await ingestAnalysisQueue.add(
-      `ingest-analysis-${articleId}`,
-      { articleId },
-      { jobId: `ingest-analysis-${articleId}` }
-    );
-
-    if (translated.degraded) {
-      logger.warn(
-        { articleId, from: detectedLang, reason: translated.degradedReason },
-        "Article translated with degraded fallback"
-      );
-    } else {
-      logger.info({ articleId, from: detectedLang }, "Article translated successfully");
-    }
-
-    return { translated: true, originalLanguage: detectedLang };
+    if (translated.degraded) throw new Error(translated.degradedReason || "Неполный перевод");
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : String(err);
     const attempts = (article.translationAttempts ?? 0) + 1;
     setAiTelemetryError(`Translation pipeline failure: ${errorMessage}`);
 
     if (attempts >= MAX_TRANSLATION_ATTEMPTS) {
-      // Give up. The article leaves the translation backlog with a Russian
-      // headline built from whatever survived, so the feed stops showing an
-      // eternal "Перевод…" badge and the status bar can actually drain.
-      // The original text is preserved, so a manual re-translate still works.
-      const salvagedTitle = ensureRussianHeadline("", originalTitle ?? article.title);
-      const salvagedSummary = buildTitleOnlyPreview(salvagedTitle);
-
+      // Preserve the source for the next explicit retry. The downstream stage
+      // can still score the article, but language and translationError stay honest.
       await db
         .update(articles)
         .set({
-          title: salvagedTitle,
-          description: salvagedSummary,
-          aiSummary: salvagedSummary,
-          content: null,
+          title: originalTitle,
+          description: originalDescription,
+          aiSummary: null,
           originalTitle: originalTitle,
           originalDescription: originalDescription,
-          language: "ru",
+          language: detectedLang,
           detectedLang: detectedLang,
           needsTranslation: false,
           status: "translated",
@@ -203,12 +170,12 @@ export async function processTranslate(
       await ingestAnalysisQueue.add(
         `ingest-analysis-${articleId}`,
         { articleId },
-        { jobId: `ingest-analysis-${articleId}` }
+        { jobId: `ingest-analysis-${articleId}-${job.id}` }
       );
 
       logger.error(
         { articleId, err: errorMessage, attempts },
-        "Translation permanently failed — releasing article with fallback headline"
+        "Translation attempts exhausted — preserving original"
       );
 
       // Resolved, not thrown: the article is in a terminal state now, and a
@@ -242,4 +209,32 @@ export async function processTranslate(
     // Rethrow so BullMQ applies attempts/backoff instead of silently "succeeding".
     throw err instanceof Error ? err : new Error(errorMessage);
   }
+
+  await db
+    .update(articles)
+    .set({
+      title: translated.title,
+      description: translated.description,
+      content: translated.content || null,
+      aiSummary: translated.aiSummary || translated.description || null,
+      originalTitle: originalTitle,
+      originalDescription: originalDescription,
+      language: "ru",
+      detectedLang: detectedLang,
+      needsTranslation: false,
+      status: "translated",
+      translationAttempts: 0,
+      translationError: null,
+      updatedAt: new Date(),
+    })
+    .where(eq(articles.id, articleId));
+
+  await ingestAnalysisQueue.add(
+    `ingest-analysis-${articleId}`,
+    { articleId },
+    { jobId: `ingest-analysis-${articleId}-${job.id}` }
+  );
+
+  logger.info({ articleId, from: detectedLang }, "Article translated successfully");
+  return { translated: true, originalLanguage: detectedLang };
 }

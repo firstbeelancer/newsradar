@@ -1,15 +1,12 @@
-/**
- * On-demand full article translation for History → Переводы.
- * Separate from the feed pipeline title/summary translation.
- */
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Job } from "bullmq";
 import type { Logger } from "pino";
 import { db } from "../db/index.js";
-import { articleFullTranslations, articles } from "../db/schema.js";
-import { fetchArticleText } from "../lib/article-extractor.js";
-import { detectLanguage, translateToRussian } from "../lib/translator.js";
+import { articleFullTranslations, articles, operationLogs } from "../db/schema.js";
+import { fetchFullArticle } from "../lib/article-extractor.js";
+import { detectLanguage, splitForTranslation, translateToRussian } from "../lib/translator.js";
 import { cleanArticleText, stripEditorialTitlePrefix } from "../lib/text-cleaner.js";
+import { parseTelegramChannel } from "../lib/telegram-parser.js";
 
 export interface FullTranslateJob {
   translationId: string;
@@ -17,143 +14,78 @@ export interface FullTranslateJob {
   workspaceId: string;
 }
 
-export async function processFullTranslate(
-  job: Job<FullTranslateJob>,
-  logger: Logger
-): Promise<{ translationId: string; status: string }> {
-  const { translationId, articleId, workspaceId } = job.data;
-
-  const [row] = await db
-    .select()
-    .from(articleFullTranslations)
-    .where(eq(articleFullTranslations.id, translationId))
-    .limit(1);
-
-  if (!row) {
-    throw new Error(`Full translation not found: ${translationId}`);
+async function originalBody(link: string) {
+  const post = /^https:\/\/t\.me\/(\w+)\/(\d+)$/.exec(link);
+  if (post) {
+    const { items } = await parseTelegramChannel(post[1]);
+    const body = items.find(item => item.messageId === post[2])?.content;
+    if (!body) throw new Error("Публикация недоступна в открытой ленте Telegram");
+    return body;
   }
+  if (link.startsWith("https://news.google.com/")) {
+    throw new Error("Google Новости предоставили только заголовок. Открой оригинал по ссылке.");
+  }
+  return fetchFullArticle(link);
+}
 
-  await db
-    .update(articleFullTranslations)
-    .set({ status: "running", updatedAt: new Date(), error: null })
-    .where(eq(articleFullTranslations.id, translationId));
+export async function processFullTranslate(job: Job<FullTranslateJob>, logger: Logger) {
+  const { translationId, articleId, workspaceId } = job.data;
+  const target = and(eq(articleFullTranslations.id, translationId),
+    eq(articleFullTranslations.workspaceId, workspaceId), eq(articleFullTranslations.articleId, articleId));
+  const [row] = await db.select().from(articleFullTranslations).where(target).limit(1);
+  if (!row || row.status === "completed") return { translationId, status: row?.status ?? "deleted" };
+
+  const logTarget = and(eq(operationLogs.id, translationId), eq(operationLogs.workspaceId, workspaceId));
+  const progress = (stage: string) => db.update(operationLogs)
+    .set({ status: "running", metadata: { articleId, stage } }).where(logTarget);
+  const save = (values: Partial<typeof articleFullTranslations.$inferInsert>, stage: string) =>
+    db.transaction(async (tx) => {
+      await tx.update(articleFullTranslations).set({ ...values, updatedAt: new Date() }).where(target);
+      await tx.update(operationLogs).set({
+        status: values.status === "completed" ? "success" : values.status,
+        message: "Полный перевод · " + (values.title || row.originalTitle || row.title || "Статья"),
+        metadata: { articleId, stage, error: values.error, chars: values.content?.length },
+        finishedAt: values.completedAt,
+      }).where(logTarget);
+    });
 
   try {
-    const [article] = await db
-      .select({
-        id: articles.id,
-        title: articles.title,
-        originalTitle: articles.originalTitle,
-        description: articles.description,
-        originalDescription: articles.originalDescription,
-        content: articles.content,
-        link: articles.link,
-        detectedLang: articles.detectedLang,
-        language: articles.language,
-        workspaceId: articles.workspaceId,
-      })
-      .from(articles)
-      .where(eq(articles.id, articleId))
-      .limit(1);
+    await save({ status: "running", error: null, completedAt: null }, "Открываю оригинал");
+    const [article] = await db.select().from(articles)
+      .where(and(eq(articles.id, articleId), eq(articles.workspaceId, workspaceId))).limit(1);
+    if (!article) throw new Error("Статья больше недоступна");
 
-    if (!article || article.workspaceId !== workspaceId) {
-      throw new Error(`Article not found: ${articleId}`);
+    const sourceTitle = stripEditorialTitlePrefix(cleanArticleText(article.originalTitle || article.title));
+    const sourceBody = await originalBody(article.link);
+    if (sourceBody.trim() === sourceTitle.trim()) throw new Error("Источник отдал только заголовок");
+    const detectedLang = detectLanguage(sourceBody);
+    const chunks = splitForTranslation(sourceBody, 4_000);
+    await progress("Перевожу заголовок");
+    const title = await translateToRussian(sourceTitle, "auto", workspaceId);
+    const translated: string[] = [];
+    for (const [index, part] of chunks.entries()) {
+      await progress(`Перевожу часть ${index + 1} из ${chunks.length}`);
+      translated.push(await translateToRussian(part, detectedLang, workspaceId));
     }
-
-    const sourceTitle = stripEditorialTitlePrefix(
-      cleanArticleText(article.originalTitle || article.title || "")
-    );
-    let sourceBody = cleanArticleText(
-      article.content ||
-        article.originalDescription ||
-        article.description ||
-        ""
-    );
-
-    // Fetch full page text when RSS only gave a teaser.
-    if (sourceBody.length < 400 && article.link) {
-      try {
-        const fetched = await fetchArticleText(article.link);
-        if (fetched && fetched.length > sourceBody.length) {
-          sourceBody = cleanArticleText(fetched);
-        }
-      } catch (err) {
-        logger.warn(
-          { articleId, err: err instanceof Error ? err.message : String(err) },
-          "Full-translate page fetch failed, using stored body"
-        );
-      }
-    }
-
-    if (!sourceTitle && !sourceBody) {
-      throw new Error("Нет текста для перевода");
-    }
-
-    const detectedLang =
-      article.detectedLang ||
-      detectLanguage(`${sourceTitle}\n${sourceBody}`) ||
-      "unknown";
-
-    let finalTitle = sourceTitle || article.title;
-    let finalBody = sourceBody;
-
-    if (detectedLang === "ru") {
-      // Already Russian (e.g. Habr post marked [Перевод] by editors) — store full text as-is.
-      finalTitle = stripEditorialTitlePrefix(finalTitle);
-      if (!finalBody) {
-        finalBody =
-          cleanArticleText(article.description || "") ||
-          `Полный текст недоступен. Оригинал: ${article.link}`;
-      }
-    } else {
-      const [translatedTitle, translatedBody] = await Promise.all([
-        sourceTitle
-          ? translateToRussian(sourceTitle, detectedLang, workspaceId)
-          : Promise.resolve(""),
-        sourceBody
-          ? translateToRussian(sourceBody, detectedLang, workspaceId)
-          : Promise.resolve(""),
-      ]);
-      finalTitle =
-        stripEditorialTitlePrefix(translatedTitle || sourceTitle) ||
-        sourceTitle ||
-        article.title;
-      finalBody =
-        translatedBody ||
-        sourceBody ||
-        cleanArticleText(article.description || "") ||
-        `Полный текст недоступен. Оригинал: ${article.link}`;
-    }
-
-    await db
-      .update(articleFullTranslations)
-      .set({
-        status: "completed",
-        sourceLang: detectedLang,
-        title: finalTitle,
-        content: finalBody,
-        originalTitle: sourceTitle || article.title,
-        originalUrl: article.link,
-        error: null,
-        completedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(articleFullTranslations.id, translationId));
-
-    logger.info({ translationId, articleId, detectedLang }, "Full translation completed");
+    const content = translated.join("\n\n").trim();
+    if (!content || content === title) throw new Error("Переводчик вернул только заголовок");
+    await save({
+      status: "completed", title, content, sourceLang: detectedLang, originalTitle: sourceTitle,
+      originalUrl: article.link, error: null, completedAt: new Date(),
+    }, "Перевод готов");
+    logger.info({ translationId, articleId, detectedLang, chars: content.length }, "Full translation completed");
     return { translationId, status: "completed" };
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    await db
-      .update(articleFullTranslations)
-      .set({
-        status: "failed",
-        error: message.slice(0, 1000),
-        updatedAt: new Date(),
-        completedAt: new Date(),
-      })
-      .where(eq(articleFullTranslations.id, translationId));
-    logger.error({ translationId, articleId, err: message }, "Full translation failed");
-    throw err instanceof Error ? err : new Error(message);
+    const message = err instanceof Error ? err.message : "";
+    const safeMessage = /^(Источник|Статья|Переводчик|Публикация|Google Новости|Основной перевод|Модель не вернула)/.test(message)
+      ? message.slice(0, 500) : "Не удалось загрузить или перевести полный текст";
+    const retry = job.attemptsMade + 1 < (job.opts.attempts ?? 1);
+    await save({
+      status: retry ? "pending" : "failed",
+      error: safeMessage,
+      completedAt: retry ? null : new Date(),
+    }, retry ? "Ожидаю повторной попытки" : "Не удалось перевести");
+    logger.warn({ translationId, articleId, retry, reason: safeMessage }, "Full translation attempt failed");
+    throw new Error(safeMessage);
   }
 }

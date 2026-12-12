@@ -1036,6 +1036,8 @@ export interface DashboardSummary {
 }
 
 export interface PipelineStatus {
+  full_translating: number;
+  feed_translations: { done: number; failed: number; retrying: number };
   translating: number;
   translating_stuck: number;
   fetched_pending: number;
@@ -1422,6 +1424,8 @@ export const dashboardApi = {
     })),
   pipeline: () =>
     apiGet<{
+      full_translating?: number;
+      feed_translations?: PipelineStatus["feed_translations"];
       translating?: number;
       translating_stuck?: number;
       translatingStuck?: number;
@@ -1453,6 +1457,8 @@ export const dashboardApi = {
         failed: Number(q?.failed ?? 0),
       });
       return {
+        full_translating: Number(payload.full_translating ?? 0),
+        feed_translations: payload.feed_translations ?? { done: 0, failed: 0, retrying: 0 },
         translating: Number(payload.translating ?? 0),
         translating_stuck: Number(payload.translating_stuck ?? payload.translatingStuck ?? 0),
         fetched_pending: Number(payload.fetched_pending ?? payload.fetchedPending ?? 0),
@@ -1469,6 +1475,7 @@ export const dashboardApi = {
         },
       } satisfies PipelineStatus;
     }),
+  retryTranslations: () => apiPost<{ queued: number }, Record<string, never>>("/dashboard/translations/retry", {}),
   retryPipeline: () =>
     apiPost<{
       translateQueued?: number;

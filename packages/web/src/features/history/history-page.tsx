@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Badge } from '@shared/ui/badge';
 import { Button } from '@shared/ui/button';
 import { Card, CardContent } from '@shared/ui/card';
@@ -120,9 +120,16 @@ export function HistoryPage() {
   const [saving, setSaving] = useState(false);
   const [deletingPost, setDeletingPost] = useState(false);
   const [deletingDeepSearch, setDeletingDeepSearch] = useState(false);
-  const [selectedTranslation, setSelectedTranslation] = useState<FullTranslationItem | null>(null);
+  const [translationId, setTranslationId] = useState(() => new URLSearchParams(window.location.search).get('translation'));
+  const detail = useQuery({
+    queryKey: ['history', 'translation', translationId],
+    queryFn: () => articlesApi.fullTranslations.get(translationId!),
+    enabled: !!translationId,
+    refetchInterval: query => ['pending', 'running'].includes(query.state.data?.status ?? '') ? 3000 : false,
+  });
+  const selectedTranslation = detail.data ?? fullTranslations.find(item => item.id === translationId) ?? null;
   const [deletingTranslation, setDeletingTranslation] = useState(false);
-  const [activeTab, setActiveTab] = useState<'posts' | 'deepsearch' | 'translations'>('posts');
+  const [activeTab, setActiveTab] = useState<'posts' | 'deepsearch' | 'translations'>(translationId ? 'translations' : 'posts');
   const [selectedPostIds, setSelectedPostIds] = useState<Set<string>>(() => new Set());
   const [selectedDeepSearchIds, setSelectedDeepSearchIds] = useState<Set<string>>(() => new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
@@ -411,6 +418,7 @@ export function HistoryPage() {
         </TabsContent>
 
         <TabsContent value="translations" className="space-y-3">
+          {translationId && detail.isError && <p className="text-sm text-danger">Не удалось открыть этот перевод. Возможно, он уже удалён.</p>}
           {translationsQuery.isLoading ? (
             Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-24" />)
           ) : fullTranslations.length === 0 ? (
@@ -445,7 +453,7 @@ export function HistoryPage() {
                 meta={`${formatDateTime(item.created_at)}${item.original_url ? ` · ${item.original_url}` : ''}`}
                 selected={false}
                 onSelect={() => undefined}
-                onOpen={() => setSelectedTranslation(item)}
+                onOpen={() => setTranslationId(item.id)}
               />
             ))
           )}
@@ -516,7 +524,7 @@ export function HistoryPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={!!selectedTranslation} onOpenChange={(open) => !open && setSelectedTranslation(null)}>
+      <Dialog open={!!selectedTranslation} onOpenChange={(open) => !open && setTranslationId(null)}>
         <DialogContent className="max-h-[90vh] w-[96vw] max-w-3xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{selectedTranslation?.title || selectedTranslation?.original_title || 'Полный перевод'}</DialogTitle>
@@ -556,7 +564,7 @@ export function HistoryPage() {
                   setDeletingTranslation(true);
                   try {
                     await articlesApi.fullTranslations.delete(selectedTranslation.id);
-                    setSelectedTranslation(null);
+                    setTranslationId(null);
                     await queryClient.invalidateQueries({ queryKey: ['history', 'full-translations'] });
                     addToast({ title: 'Перевод удалён', variant: 'success' });
                   } catch (error) {

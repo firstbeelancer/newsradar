@@ -31,7 +31,8 @@ export function extractPublicationDateFromHtml(html: string): Date | null {
     if (parsed) return parsed;
   }
 
-  return null;
+  const visible = html.match(/<ul\b[^>]*class=["']read-time["'][^>]*>\s*<li[^>]*>(\d{4}-\d{2}-\d{2})/i);
+  return parseDate(visible?.[1]);
 }
 
 export async function fetchPublicationDate(url: string): Promise<Date | null> {

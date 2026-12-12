@@ -15,6 +15,7 @@ const OPERATION_LABELS: Record<string, { label: string; icon: React.ElementType;
   generate_digest: { label: 'Дайджест', icon: Sparkles, color: 'text-success' },
   articles_delete_all: { label: 'Очистка', icon: X, color: 'text-danger' },
   articles_delete_agent: { label: 'Очистка', icon: X, color: 'text-danger' },
+  full_translation: { label: 'Полный перевод', icon: Languages, color: 'text-accent' },
   translation: { label: 'Перевод', icon: Languages, color: 'text-accent' },
 };
 
@@ -25,6 +26,8 @@ function getOperationInfo(type: string) {
 function emptyPipeline(): PipelineStatus {
   const q = { waiting: 0, active: 0, delayed: 0, failed: 0 };
   return {
+    full_translating: 0,
+    feed_translations: { done: 0, failed: 0, retrying: 0 },
     translating: 0,
     translating_stuck: 0,
     fetched_pending: 0,
@@ -67,6 +70,9 @@ export function StatusBar() {
         .filter(isFreshOp);
       setActiveOps(active);
       setPipeline(pipelineResult);
+      window.dispatchEvent(new CustomEvent('newsradar:operations', {
+        detail: { logs: opsResult.data, pipeline: pipelineResult },
+      }));
     } catch {
       // Status bar is non-critical.
     }
@@ -74,8 +80,13 @@ export function StatusBar() {
 
   useEffect(() => {
     void fetchActiveOps();
-    const interval = setInterval(fetchActiveOps, 5000);
-    return () => clearInterval(interval);
+    const refresh = () => void fetchActiveOps();
+    const interval = setInterval(refresh, 4000);
+    window.addEventListener('newsradar:refresh', refresh);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('newsradar:refresh', refresh);
+    };
   }, [fetchActiveOps]);
 
   const handleCancel = async (opId: string) => {
@@ -90,10 +101,11 @@ export function StatusBar() {
     }
   };
 
+  const cancellable = activeOps.filter(op => op.operation_type !== 'full_translation');
   const handleCancelAll = async () => {
     setCancellingAll(true);
     try {
-      await Promise.all(activeOps.map((op) => operationLogsApi.cancel(op.id)));
+      await Promise.all(cancellable.map((op) => operationLogsApi.cancel(op.id)));
       await fetchActiveOps();
     } catch {
       // Ignore cancel failures in status bar.
@@ -128,6 +140,9 @@ export function StatusBar() {
   const liveChips: Chip[] = [];
   const stuckChips: Chip[] = [];
 
+  if (pipeline.full_translating > 0 && !activeOps.some(op => op.operation_type === 'full_translation')) {
+    liveChips.push({ key: 'manual', label: 'Полный перевод', count: pipeline.full_translating, icon: Languages, color: 'text-accent' });
+  }
   if (pipeline.translating > 0) {
     liveChips.push({
       key: 'translate',
@@ -240,7 +255,7 @@ export function StatusBar() {
               — {hasLive ? 'выполняется' : 'очередь зависла (worker догонит)'}
             </span>
           </div>
-          {activeOps.length > 0 && (
+          {cancellable.length > 0 && (
             <button
               onClick={(event) => {
                 event.stopPropagation();
@@ -288,7 +303,7 @@ export function StatusBar() {
                   <span className="flex-1 truncate text-muted-foreground">
                     {chip.stuck
                       ? `${chip.count} статей ждут повторной постановки в очередь`
-                      : `${chip.count} jobs в очереди worker`}
+                      : `${chip.count} в очереди или в работе`}
                   </span>
                   <span
                     className={cn(
@@ -308,8 +323,8 @@ export function StatusBar() {
                 <div key={operation.id} className="flex items-center gap-2 text-xs">
                   <Icon className={cn('h-3.5 w-3.5 shrink-0', info.color)} />
                   <span className="truncate font-medium">{info.label}</span>
-                  <span className="flex-1 truncate text-muted-foreground">{operation.message || 'выполняется'}</span>
-                  <button
+                  <span className="flex-1 truncate text-muted-foreground">{typeof operation.metadata?.stage === 'string' ? operation.metadata.stage + ' · ' : ''}{operation.message || 'выполняется'}</span>
+                  {operation.operation_type !== 'full_translation' && <button
                     onClick={(event) => {
                       event.stopPropagation();
                       void handleCancel(operation.id);
@@ -323,7 +338,7 @@ export function StatusBar() {
                     ) : (
                       <X className="h-3 w-3" />
                     )}
-                  </button>
+                  </button>}
                 </div>
               );
             })}

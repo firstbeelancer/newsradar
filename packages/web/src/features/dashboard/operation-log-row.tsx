@@ -39,6 +39,8 @@ type SourceRow = {
   duplicates?: number;
   error?: string;
   attempts?: number;
+  method?: string;
+  reason?: string;
 };
 
 function extractSourceRows(metadata?: Record<string, unknown> | null): SourceRow[] {
@@ -65,10 +67,16 @@ function extractErrorMessage(metadata?: Record<string, unknown> | null): string 
 
 export function OperationLogRow({ log }: { log: OperationLog }) {
   const [open, setOpen] = useState(false);
-  const sources = useMemo(() => extractSourceRows(log.metadata), [log.metadata]);
+  const manual = log.operation_type === 'full_translation';
+  const stage = typeof log.metadata?.stage === 'string' ? log.metadata.stage : null;
+  const chars = typeof log.metadata?.chars === 'number' ? log.metadata.chars : null;
+  const sources = useMemo(() => {
+    const order = (row: SourceRow) => row.error || row.status === 'error' ? 0 : !row.fetched ? 1 : row.reason ? 2 : 3;
+    return [...extractSourceRows(log.metadata)].sort((a, b) => order(a) - order(b));
+  }, [log.metadata]);
   const errorSources = sources.filter((s) => s.status === 'error' || Boolean(s.error));
   const metaError = extractErrorMessage(log.metadata);
-  const expandable =
+  const expandable = manual ||
     sources.length > 0 ||
     Boolean(metaError) ||
     log.status === 'partial' ||
@@ -103,6 +111,8 @@ export function OperationLogRow({ log }: { log: OperationLog }) {
                 hour: '2-digit',
                 minute: '2-digit',
               })}
+              {stage && <span> · {stage}</span>}
+              {chars && <span> · {chars.toLocaleString('ru-RU')} знаков</span>}
               {errorSources.length > 0 ? ` · ошибок: ${errorSources.length}` : ''}
             </p>
           </div>
@@ -132,7 +142,11 @@ export function OperationLogRow({ log }: { log: OperationLog }) {
             <p className="text-xs text-muted-foreground whitespace-pre-wrap">{log.message}</p>
           )}
 
-          {sources.length > 0 ? (
+          {manual && log.entity_id ? (
+            <a className="text-xs font-semibold text-accent hover:underline" href={`/history?translation=${encodeURIComponent(log.entity_id)}`}>
+              Открыть в истории переводов →
+            </a>
+          ) : sources.length > 0 ? (
             <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
               {sources.map((source, index) => {
                 const isError = source.status === 'error' || Boolean(source.error);
@@ -148,8 +162,13 @@ export function OperationLogRow({ log }: { log: OperationLog }) {
                       <p className="font-medium text-foreground">
                         {source.sourceName || source.sourceId || `Источник ${index + 1}`}
                       </p>
-                      <Badge variant={isError ? 'danger' : 'success'} className="shrink-0 text-[10px]">
-                        {isError ? 'ошибка' : 'ok'}
+                      <Badge variant={isError ? 'danger' : !source.fetched ? 'warning' : 'success'} className="shrink-0 text-[10px]">
+                        {isError ? 'ошибка' : !source.fetched ? 'пусто' :
+                          source.method === 'google_news' ? 'Google Новости' :
+                          source.method === 'web' ? 'Сайт' :
+                          source.method === 'discovered' ? 'Новая RSS' :
+                          source.method === 'telegram' ? 'Telegram' :
+                          source.method === 'rss' ? 'RSS' : 'ok'}
                       </Badge>
                     </div>
                     {!isError && (
@@ -158,6 +177,7 @@ export function OperationLogRow({ log }: { log: OperationLog }) {
                         {typeof source.duplicates === 'number' ? `, дублей: ${source.duplicates}` : ''}
                       </p>
                     )}
+                    {source.reason && <p className="mt-1 text-xs text-ink-500">Резервный сбор · {source.reason}</p>}
                     {source.error && (
                       <p className="mt-1 whitespace-pre-wrap text-danger">{source.error}</p>
                     )}

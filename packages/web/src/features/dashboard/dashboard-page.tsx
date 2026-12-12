@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useAuthStore } from '@shared/stores/auth-store';
 import { useAgentsStore } from '@shared/stores/agents-store';
-import { articlesApi, dashboardApi, operationLogsApi, scoringApi, type Article, type OperationLog } from '@shared/api/client';
+import { articlesApi, dashboardApi, operationLogsApi, scoringApi, type Article, type OperationLog, type PipelineStatus } from '@shared/api/client';
 import { Button } from '@shared/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@shared/ui/card';
 import { Badge } from '@shared/ui/badge';
@@ -84,6 +84,8 @@ export function DashboardPage() {
   const [favoritesCount, setFavoritesCount] = useState(0);
   const [totalArticles, setTotalArticles] = useState(0);
   const [sourceCount, setSourceCount] = useState(0);
+  const [pipeline, setPipeline] = useState<PipelineStatus | null>(null);
+  const [retryingTranslations, setRetryingTranslations] = useState(false);
   const [operationLogs, setOperationLogs] = useState<OperationLog[]>([]);
   const [operationLogsLoading, setOperationLogsLoading] = useState(true);
   const [operationLogsError, setOperationLogsError] = useState<string | null>(null);
@@ -98,6 +100,32 @@ export function DashboardPage() {
     void loadFavorites();
     void loadOperationLogs();
   }, [fetchAgents]);
+
+  // Reuse the status bar's polling cycle. Keep expanded rows open on updates.
+  useEffect(() => {
+    const update = (event: Event) => {
+      const { logs, pipeline } = (event as CustomEvent<{ logs: OperationLog[]; pipeline: PipelineStatus }>).detail;
+      setOperationLogs(logs.slice(0, 6));
+      setOperationLogsError(null);
+      setPipeline(pipeline);
+    };
+    window.addEventListener('newsradar:operations', update);
+    window.dispatchEvent(new Event('newsradar:refresh'));
+    return () => window.removeEventListener('newsradar:operations', update);
+  }, []);
+
+  async function retryTranslations() {
+    setRetryingTranslations(true);
+    try {
+      const { queued } = await dashboardApi.retryTranslations();
+      addToast({ title: `На повторный перевод отправлено ${queued}`, variant: 'success' });
+      window.dispatchEvent(new Event('newsradar:refresh'));
+    } catch {
+      addToast({ title: 'Не удалось повторить переводы', variant: 'danger' });
+    } finally {
+      setRetryingTranslations(false);
+    }
+  }
 
   // Quietly refresh data in the background every 30 seconds so cards stay current.
   useEffect(() => {
@@ -427,9 +455,27 @@ export function DashboardPage() {
           <Card className="overflow-hidden">
             <CardHeader className="pb-3">
               <CardTitle>Последние операции</CardTitle>
-              <CardDescription>Нажми на partial/failed, чтобы увидеть ошибку источника</CardDescription>
+              <CardDescription>Раскрой операцию, чтобы увидеть подробности и результат</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2.5">
+              {pipeline && (
+                <div className="rounded-xl border border-hairline bg-muted/40 px-3.5 py-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-ink-900">Перевод ленты · за 72 часа</span>
+                    {pipeline.feed_translations.failed > 0 && (
+                      <Button size="sm" variant="outline" loading={retryingTranslations} onClick={retryTranslations}>
+                        <RotateCcw className="h-3.5 w-3.5" /> Повторить неудачные
+                      </Button>
+                    )}
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 font-medium tabular-nums text-ink-500">
+                    <span className="text-success">Переведено {pipeline.feed_translations.done}</span>
+                    <span>В работе {pipeline.translating}</span>
+                    {pipeline.feed_translations.retrying > 0 && <span>Из них повторно {pipeline.feed_translations.retrying}</span>}
+                    <span className={pipeline.feed_translations.failed ? 'text-warning' : ''}>Ошибок {pipeline.feed_translations.failed}</span>
+                  </div>
+                </div>
+              )}
               {operationLogsLoading ? (
                 Array.from({ length: 3 }).map((_, index) => <Skeleton key={index} className="h-14 rounded-2xl" />)
               ) : operationLogsError ? (

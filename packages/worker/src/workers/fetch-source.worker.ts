@@ -11,9 +11,8 @@
 import { db } from "../db/index.js";
 import { sources, articles, agents, agentSources } from "../db/schema.js";
 import { eq, and, sql } from "drizzle-orm";
-import { parseRssFeed } from "../lib/rss-parser.js";
+import { collectNews } from "../lib/news-source.js";
 import { parseTelegramChannel } from "../lib/telegram-parser.js";
-import { parseWebPage } from "../lib/web-parser.js";
 import { checkRawDedup } from "../lib/dedup.js";
 import { fetchArticleText } from "../lib/article-extractor.js";
 import { fetchPublicationDate } from "../lib/publication-date.js";
@@ -80,7 +79,8 @@ async function ingestItemForAgents(
       item.link,
       item.title,
       item.guid,
-      agentRef.agentId
+      agentRef.agentId,
+      sourceId
     );
 
     if (isDuplicate) {
@@ -177,17 +177,18 @@ export async function processFetchSource(
     if (!publishedAt) return false;
     const t = publishedAt.getTime();
     if (Number.isNaN(t)) return false;
-    return t < freshCutoff;
+    return t < freshCutoff || t > Date.now() + 15 * 60_000;
   }
 
   try {
-    if (source.type === "rss") {
-      const result = await parseRssFeed(source.url);
+    let method = "telegram";
+    let reason: string | undefined;
+    if (source.type === "rss" || source.type === "web") {
+      const result = await collectNews(source.url, source.type);
+      method = result.method;
+      reason = result.reason;
       fetchedCount = result.items.length;
-      logger.info(
-        { sourceId, feed: result.feedTitle, items: fetchedCount },
-        "RSS feed parsed"
-      );
+      logger.info({ sourceId, method, reason, items: fetchedCount }, "News source parsed");
 
       const MAX_FEED_ITEMS = 100;
       const MAX_DATE_LOOKUPS = 20;
@@ -205,7 +206,7 @@ export async function processFetchSource(
         // Cheap pre-filter: if every subscribed agent already has this item,
         // skip the expensive date lookup and full-text fetch below.
         const preCheck = await Promise.all(
-          agentRefs.map((ref) => checkRawDedup(item.link, item.title, item.guid, ref.agentId))
+          agentRefs.map((ref) => checkRawDedup(item.link, item.title, item.guid, ref.agentId, sourceId))
         );
         if (preCheck.every((check) => check.isDuplicate)) {
           dupCount++;
@@ -213,7 +214,7 @@ export async function processFetchSource(
         }
 
         if (!publishedAt) {
-          if (undatedStaleBoundaryReached) {
+          if (method !== "web" && undatedStaleBoundaryReached) {
             skippedStale++;
             continue;
           }
@@ -246,7 +247,7 @@ export async function processFetchSource(
         }
 
         const fetchedContent =
-          item.content || item.description
+          method === "google_news" || (method !== "web" && (item.content || item.description))
             ? ""
             : await fetchArticleText(item.link);
         const articleDescription = item.description || fetchedContent.slice(0, 700);
@@ -289,74 +290,8 @@ export async function processFetchSource(
             description: item.content.slice(0, 500),
             content: item.content,
             link: item.link,
-            guid: item.messageId,
+            guid: item.link,
             publishedAt: item.date,
-          },
-          source.id,
-          agentRefs
-        );
-
-        newCount += ingested.inserted;
-        dupCount += ingested.duplicates;
-      }
-    } else if (source.type === "web") {
-      const result = await parseWebPage(source.url);
-      fetchedCount = result.items.length;
-      logger.info(
-        { sourceId, page: result.pageTitle, items: fetchedCount },
-        "Web page parsed"
-      );
-
-      const MAX_WEB_ITEMS = 50;
-
-      for (const item of result.items.slice(0, MAX_WEB_ITEMS)) {
-        if (isStale(item.date)) {
-          skippedStale++;
-          continue;
-        }
-
-        const preCheck = await Promise.all(
-          agentRefs.map((ref) => checkRawDedup(item.link, item.title, item.guid, ref.agentId))
-        );
-        if (preCheck.every((check) => check.isDuplicate)) {
-          dupCount++;
-          continue;
-        }
-
-        let publishedAt = item.date;
-        if (!publishedAt) {
-          try {
-            publishedAt = await fetchPublicationDate(item.link);
-          } catch {
-            // undated web items are allowed — use current time as fallback
-          }
-        }
-        if (!publishedAt) {
-          publishedAt = new Date();
-        }
-
-        if (isStale(publishedAt)) {
-          skippedStale++;
-          continue;
-        }
-
-        // Fetch full article text for better AI processing
-        let fullContent = item.description;
-        try {
-          const extracted = await fetchArticleText(item.link);
-          if (extracted) fullContent = extracted;
-        } catch {
-          // description is enough
-        }
-
-        const ingested = await ingestItemForAgents(
-          {
-            title: item.title,
-            description: (item.description || fullContent).slice(0, 700),
-            content: fullContent || item.description,
-            link: item.link,
-            guid: item.guid ?? null,
-            publishedAt,
           },
           source.id,
           agentRefs
@@ -395,6 +330,8 @@ export async function processFetchSource(
         await appendCollectionResult(operationId, {
           sourceId,
           sourceName: source.name,
+          method,
+          reason,
           fetched: fetchedCount,
           new: newCount,
           duplicates: dupCount,

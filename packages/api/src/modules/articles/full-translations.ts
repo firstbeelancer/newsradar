@@ -1,6 +1,6 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
-import { articleFullTranslations, articles, workspaces } from "../../db/schema.js";
+import { articleFullTranslations, articles, workspaces, operationLogs } from "../../db/schema.js";
 import { AppError } from "../../middleware/error-handler.js";
 import { getFullTranslateQueue } from "../../lib/queues.js";
 import { encodeCursor, decodeCursor } from "../../lib/pagination.js";
@@ -50,72 +50,99 @@ export async function startFullTranslation(params: {
 }) {
   await assertWorkspace(params.workspaceId, params.userId);
 
-  const [article] = await db
-    .select({
-      id: articles.id,
-      title: articles.title,
-      originalTitle: articles.originalTitle,
-      link: articles.link,
-      detectedLang: articles.detectedLang,
-      workspaceId: articles.workspaceId,
-    })
-    .from(articles)
-    .where(and(eq(articles.id, params.articleId), eq(articles.workspaceId, params.workspaceId)))
-    .limit(1);
+  // Serialize double-clicks on the same article. The history item and journal
+  // entry are committed together before the worker can see the job.
+  const created = await db.transaction(async (tx) => {
+    const [article] = await tx
+      .select({
+        id: articles.id,
+        agentId: articles.agentId,
+        title: articles.title,
+        originalTitle: articles.originalTitle,
+        link: articles.link,
+        detectedLang: articles.detectedLang,
+        workspaceId: articles.workspaceId,
+      })
+      .from(articles)
+      .where(and(eq(articles.id, params.articleId), eq(articles.workspaceId, params.workspaceId)))
+      .limit(1).for("update");
 
-  if (!article) {
-    throw new AppError(404, "Article not found", "ARTICLE_NOT_FOUND");
-  }
-
-  // Reuse an in-flight job for the same article instead of flooding the queue.
-  const [existing] = await db
-    .select()
-    .from(articleFullTranslations)
-    .where(
-      and(
-        eq(articleFullTranslations.workspaceId, params.workspaceId),
-        eq(articleFullTranslations.articleId, params.articleId),
-        sql`${articleFullTranslations.status} IN ('pending', 'running')`
-      )
-    )
-    .orderBy(desc(articleFullTranslations.createdAt))
-    .limit(1);
-
-  if (existing) {
-    return mapRow(existing);
-  }
-
-  const [created] = await db
-    .insert(articleFullTranslations)
-    .values({
-      workspaceId: params.workspaceId,
-      articleId: params.articleId,
-      userId: params.userId,
-      status: "pending",
-      sourceLang: article.detectedLang,
-      originalTitle: article.originalTitle || article.title,
-      originalUrl: article.link,
-      title: article.title,
-    })
-    .returning();
-
-  const queue = getFullTranslateQueue();
-  const jobId = `full-translate-${created.id}`;
-  await queue.add(
-    jobId,
-    {
-      translationId: created.id,
-      articleId: params.articleId,
-      workspaceId: params.workspaceId,
-    },
-    {
-      jobId,
-      attempts: 3,
-      backoff: { type: "exponential", delay: 8_000 },
-      removeOnComplete: { count: 100 },
-      removeOnFail: { count: 50 },
+    if (!article) {
+      throw new AppError(404, "Article not found", "ARTICLE_NOT_FOUND");
     }
-  );
+
+    // Reuse an in-flight job for the same article instead of flooding the queue.
+    const [existing] = await tx
+      .select()
+      .from(articleFullTranslations)
+      .where(
+        and(
+          eq(articleFullTranslations.workspaceId, params.workspaceId),
+          eq(articleFullTranslations.articleId, params.articleId),
+          sql`${articleFullTranslations.status} IN ('pending', 'running')`
+        )
+      )
+      .orderBy(desc(articleFullTranslations.createdAt))
+      .limit(1);
+
+    if (existing) {
+      return existing;
+    }
+
+    const [created] = await tx
+      .insert(articleFullTranslations)
+      .values({
+        workspaceId: params.workspaceId,
+        articleId: params.articleId,
+        userId: params.userId,
+        status: "pending",
+        sourceLang: article.detectedLang,
+        originalTitle: article.originalTitle || article.title,
+        originalUrl: article.link,
+        title: article.title,
+      })
+      .returning();
+    await tx.insert(operationLogs).values({
+      id: created.id, userId: params.userId, workspaceId: params.workspaceId,
+      agentId: article.agentId, operationType: "full_translation",
+      entityType: "article_translation", entityId: created.id, status: "pending",
+      message: "Полный перевод · " + (article.originalTitle || article.title),
+      metadata: { articleId: article.id, stage: "В очереди" },
+    });
+    return created;
+  });
+
+  // The stable BullMQ job ID also lets a second click repair an interrupted enqueue.
+  try {
+    const queue = getFullTranslateQueue();
+    const jobId = `full-translate-${created.id}`;
+    await queue.add(
+      jobId,
+      {
+        translationId: created.id,
+        articleId: params.articleId,
+        workspaceId: params.workspaceId,
+      },
+      {
+        jobId,
+        attempts: 3,
+        backoff: { type: "exponential", delay: 8_000 },
+        removeOnComplete: { count: 100 },
+        removeOnFail: { count: 50 },
+      }
+    );
+  } catch {
+    const error = "Не удалось поставить полный перевод в очередь";
+    await db.transaction(async (tx) => {
+      const [failed] = await tx.update(articleFullTranslations)
+        .set({ status: "failed", error, updatedAt: new Date(), completedAt: new Date() })
+        .where(and(eq(articleFullTranslations.id, created.id), eq(articleFullTranslations.status, "pending")))
+        .returning({ id: articleFullTranslations.id });
+      if (failed) await tx.update(operationLogs).set({ status: "failed", metadata: { error }, finishedAt: new Date() })
+        .where(eq(operationLogs.id, created.id));
+    });
+    throw new AppError(503, error, "TRANSLATION_QUEUE_FAILED");
+  }
 
   return mapRow(created);
 }

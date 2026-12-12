@@ -126,6 +126,9 @@ export function ArticleCard({
 
             <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-400">
               <span className="nr-chip">{article.source_name}</span>
+              {article.url?.startsWith('https://news.google.com/') && (
+                <Badge variant="outline">Google Новости · только заголовок</Badge>
+              )}
               <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 font-medium tabular-nums text-ink-400">
                 <Calendar className="h-3 w-3" />
                 {formatDateTime(article.published_at)}
@@ -143,7 +146,7 @@ export function ArticleCard({
               {translationFailed ? (
                 <Badge
                   variant="outline"
-                  title={`Перевод не удался: ${article.translation_error}. Нажмите кнопку перевода, чтобы повторить.`}
+                  title={`Перевод не удался: ${article.translation_error}. Повторить перевод ленты можно на главной.`}
                   className="gap-1 border-warning/25 bg-warning-light text-[10px] text-warning"
                 >
                   <TriangleAlert className="h-3 w-3" />

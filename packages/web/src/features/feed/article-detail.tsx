@@ -166,8 +166,10 @@ export function ArticleDetail({ articleId }: ArticleDetailProps) {
     setIsRetranslating(true);
     try {
       await articlesApi.retranslate(currentArticle.id);
+      window.dispatchEvent(new Event('newsradar:refresh'));
+      void queryClient.invalidateQueries({ queryKey: ['history', 'full-translations'] });
       addToast({
-        title: 'Полный перевод запущен',
+        title: 'Полный перевод в очереди',
         description: 'Результат появится в История → Переводы.',
         variant: 'success',
       });

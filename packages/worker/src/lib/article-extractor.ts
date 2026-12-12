@@ -1,3 +1,4 @@
+import { load } from "cheerio/slim";
 import { cleanArticleText, stripHtml } from "./text-cleaner.js";
 import { safeFetchText } from "./safe-fetch.js";
 
@@ -73,4 +74,47 @@ export async function fetchArticleText(url: string): Promise<string> {
   } catch {
     return "";
   }
+}
+
+/** A manual request must never turn the feed preview or meta description into a full text. */
+export function extractFullArticle(html: string): string {
+  const $ = load(html);
+  const candidates: string[] = [];
+  for (const script of $('script[type="application/ld+json"]').toArray()) {
+    try {
+      const data = JSON.parse($(script).text());
+      for (const node of Array.isArray(data) ? data : [data, ...(Array.isArray(data?.["@graph"]) ? data["@graph"] : [])]) {
+        if (typeof node?.articleBody === "string") candidates.push(cleanArticleText(node.articleBody));
+      }
+    } catch { /* malformed structured data, try visible text */ }
+  }
+  $("script,style,nav,aside,footer,form,header,button,.related,.comments,.advertisement,[hidden]").remove();
+  const bodies = $("[itemprop='articleBody'],.article-content,.entry-content,.post-content,.article-body,.articleBody,#article-text,.article_display");
+  const blocks = bodies.length ? bodies : $("article").length ? $("article") : $("main,[role='main']");
+  for (const block of blocks.toArray()) {
+    const scope = $(block);
+    scope.find("br").replaceWith("\n");
+    const parts = scope.find("p,h2,h3,pre,blockquote,li").toArray()
+      .filter(el => !$(el).parents("li,blockquote,pre").length)
+      .map(el => $(el).text().trim()).filter(Boolean);
+    const text = parts.join("\n\n");
+    if (parts.length >= 2 || bodies.length || scope.is("article")) {
+      candidates.push(!text && bodies.length ? scope.text().trim() : text);
+    }
+  }
+  return candidates.sort((a,b) => b.length - a.length)[0] || "";
+}
+
+export async function fetchFullArticle(url: string): Promise<string> {
+  const { response, text } = await safeFetchText(url, {
+    timeoutMs: 20_000, maxBytes: 5_000_000,
+    headers: { Accept: "text/html,application/xhtml+xml" },
+  });
+  if (!response.ok) throw new Error(`Источник не отдал полный текст (HTTP ${response.status})`);
+  const body = extractFullArticle(text);
+  if (body.length < 120 || /(?:…|\.\.\.)$/.test(body.trim())) {
+    throw new Error("Источник отдал только анонс или не открыл текст статьи");
+  }
+  if (body.length > 80_000) throw new Error("Статья превышает лимит полного перевода в 80 000 символов");
+  return body;
 }

@@ -72,7 +72,9 @@ export async function requeueStuckTranslations(logger: Logger): Promise<number> 
     .limit(MAX_BATCH);
 
   for (const row of stuck) {
-    const jobId = `retranslate-stuck-${row.id}-${stamp}`;
+    const original = await translateQueue.getJob(`retry-feed-${row.id}`) ?? await translateQueue.getJob(`translate-${row.id}`);
+    if (original && ["waiting", "active", "delayed", "prioritized"].includes(await original.getState())) continue;
+    const jobId = `retranslate-stuck-${row.id}`;
     if (
       await safeAdd(
         () =>
@@ -83,8 +85,8 @@ export async function requeueStuckTranslations(logger: Logger): Promise<number> 
               jobId,
               attempts: 3,
               backoff: { type: "exponential", delay: 10_000 },
-              removeOnComplete: { count: 200 },
-              removeOnFail: { count: 100 },
+              removeOnComplete: true,
+              removeOnFail: true,
             }
           ),
         logger,
