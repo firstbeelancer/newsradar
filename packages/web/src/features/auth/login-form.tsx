@@ -48,9 +48,7 @@ export function LoginForm() {
     <div className="relative flex min-h-[100dvh] items-center justify-center overflow-hidden px-4 py-8">
       <div className="nr-enter-1 w-full max-w-[23rem] space-y-7">
         <div className="flex flex-col items-center gap-4">
-          <div className="relative flex h-[4.5rem] w-[4.5rem] items-center justify-center nr-glow-hover">
-            <img src={NEWSRADAR_ICON_SRC} alt="Newsradar" className="relative h-full w-full object-contain nr-icon-orb" />
-          </div>
+          <img src={NEWSRADAR_ICON_SRC} alt="Newsradar" className="h-[4.5rem] w-[4.5rem] shrink-0 object-contain" />
           <div className="text-center">
             <h1 className="nr-iris-text font-display text-[28px] font-extrabold tracking-[-0.04em]">Newsradar</h1>
             <p className="mt-1.5 text-[10px] font-bold uppercase tracking-[0.16em] text-ink-400">
@@ -84,6 +82,7 @@ export function LoginForm() {
                   if (validationErrors.email) setValidationErrors((p) => ({ ...p, email: '' }));
                 }}
                 error={validationErrors.email}
+                className="selection:bg-[var(--accent-deep)] selection:text-white"
                 autoComplete="email"
                 autoFocus
               />

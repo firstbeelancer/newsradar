@@ -48,9 +48,7 @@ export function Sidebar() {
     <aside className="fixed left-0 top-0 z-40 flex h-[100dvh] w-64 flex-col border-r border-hairline bg-white/86 backdrop-blur-2xl">
       <div className="flex items-center justify-between px-5 py-5">
         <div className="flex items-center gap-3">
-          <div className="relative flex h-10 w-10 items-center justify-center rounded-xl nr-glow-hover">
-            <img src={NEWSRADAR_ICON_SRC} alt="Newsradar" className="relative h-full w-full object-contain nr-icon-orb" />
-          </div>
+          <img src={NEWSRADAR_ICON_SRC} alt="Newsradar" className="h-10 w-10 shrink-0 object-contain" />
           <div className="leading-none">
             <span className="nr-iris-text block font-display text-[19px] font-extrabold tracking-[-0.04em]">
               Newsradar

@@ -46,9 +46,7 @@ export function RegisterForm() {
             <div className="pointer-events-none absolute -right-40 bottom-10 h-96 w-96 rounded-full bg-blue-600/20 blur-3xl" />
       <div className="w-full max-w-sm space-y-6">
         <div className="flex flex-col items-center gap-3">
-          <div className="relative flex h-24 w-24 items-center justify-center rounded-[1.7rem] nr-glow-hover">
-                        <img src={NEWSRADAR_ICON_SRC} alt="Newsradar" className="relative h-full w-full object-contain nr-icon-orb" />
-          </div>
+          <img src={NEWSRADAR_ICON_SRC} alt="Newsradar" className="h-[4.5rem] w-[4.5rem] shrink-0 object-contain" />
           <div className="text-center">
             <h1 className="nr-iris-text font-display text-[28px] font-extrabold tracking-[-0.04em]">Newsradar</h1>
             <p className="text-sm font-medium text-slate-500">Создание аккаунта</p>
