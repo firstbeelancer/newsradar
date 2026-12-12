@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@shared/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@shared/ui/card';
@@ -616,19 +616,26 @@ export function AgentDetailPage({ agentId: id }: AgentDetailPageProps) {
 
       {/* Stats cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-accent-light text-accent">
-                <Newspaper className="h-5 w-5" />
+        <Link
+          to="/feed/$agentId"
+          params={{ agentId: id }}
+          aria-label={`Открыть новости агента «${currentAgent.name}»`}
+          className="group block rounded-2xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          <Card className="h-full transition-colors group-hover:border-accent group-focus-visible:border-accent">
+            <CardContent className="p-4">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-accent-light text-accent">
+                  <Newspaper className="h-5 w-5" />
+                </div>
+                <div>
+                  <p className="text-2xl font-bold">{stats?.articleCount ?? stats?.total_articles ?? 0}</p>
+                  <p className="text-xs text-accent underline underline-offset-2">Новостей</p>
+                </div>
               </div>
-              <div>
-                <p className="text-2xl font-bold">{stats?.articleCount ?? stats?.total_articles ?? 0}</p>
-                <p className="text-xs text-muted-foreground">Новостей</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        </Link>
         <Card>
           <CardContent className="p-4">
             <div className="flex items-center gap-3">
